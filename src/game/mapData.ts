@@ -1,54 +1,66 @@
 import { SupplyType } from './types';
 
-export const CELL_SIZE = 3.2;
-export const WALL_HEIGHT = 3.8;
-export const GRID_ROWS = 24;
-export const GRID_COLS = 24;
+export const CELL_SIZE = 3.0;
+export const WALL_HEIGHT = 3.7;
+export const GRID_ROWS = 32;
+export const GRID_COLS = 32;
 
-// Legend:
-// '#' = solid bulkhead wall
-// 'G' = reinforced bridge glass viewport (blocks movement, transparent to space)
-// '.' = walkable deck
-// 'X' = exit airlock trigger zone (walkable once blast door opens)
+// 32x32 Maze-like derelict spaceship deck (96m x 96m):
+// '#' = bulkhead wall
+// 'G' = bridge glass viewport
+// 'S' = locked security armory door (unlockable at Security Terminal)
+// 'D' = locked Exit Airlock blast door (unlocks when required Keys are defeated)
+// 'X' = Exit Extraction Pad
+// '.' = walkable corridor / room
 export const SHIP_MAP: string[] = [
-  '##GGGG##################', // 0  (Bridge viewport at cols 2..5)
-  '#......#......#..XXXX..#', // 1  (Bridge 1..6 | Armory 8..13 | Exit Airlock 17..20)
-  '#......#......#........#', // 2
-  '#......#......#........#', // 3
-  '#..##..#..##..####..####', // 4  (Exit doorway at row 4, cols 18..19)
-  '#......#...............#', // 5  (Upper corridor)
-  '###..#####..######..####', // 6
-  '#......................#', // 7  (North Grand Corridor)
-  '#....##..........##....#', // 8
-  '#....#............#....#', // 9  (Medbay W | Hub | Reactor E)
-  '#....#...##..##...#....#', // 10
-  '#........#....#........#', // 11 (Central Lab doorway N/S; W-to-E passage)
-  '#....#...#....#...#....#', // 12
-  '#....#...##..##...#....#', // 13
-  '#....##..........##....#', // 14
-  '#......................#', // 15 (South Grand Corridor)
-  '###..#####....#####..###', // 16
-  '#......#........#......#', // 17 (Cargo SW | Cryo Bay | Crew Quarters SE)
-  '#......#........#......#', // 18
-  '#......................#', // 19 (Lower Cross-Corridor)
-  '#......#........#......#', // 20
-  '#......#........#......#', // 21
-  '#......#........#......#', // 22
-  '########################', // 23
+  '###GGGG#########################', // 00 Bridge Jupiter viewport (3..6)
+  '#.......#......#........#..XX..#', // 01 Bridge | Offices | Storage N | Exit Airlock
+  '#.......#..##..#..####..#..XX..#', // 02
+  '#..###.....#......#.....#......#', // 03 Winding N corridor + dead-end alcove in Storage
+  '#..#....#..#..##..#..######DD###', // 04 Exit Blast Door at cols 27..28
+  '#..#..###..####...#.....#......#', // 05
+  '#..........#......####..#..##..#', // 06 Maintenance N-W intersection
+  '#####..##..#..##..#.....#..#...#', // 07
+  '#.......#.....#...#..####..#.#.#', // 08 Dead end pocket (col 29) & winding halls
+  '#..###..####..#......#.....#...#', // 09
+  '#....#.....#..#####..#..#####..#', // 10
+  '#.##.#.##..#......#..#......#..#', // 11 Medbay W (1..4) | Central Security Hub
+  '#....#..#..#####..#..###.##.#..#', // 12
+  '#.##....#..#...#..#......#..#..#', // 13 Locked Security Armory (11..13, 13..16)
+  '#..######..S...#..#####..#.....#', // 14 Security Door 'S' at row 14, col 11
+  '#..........#...#......#..####..#', // 15 Main East-West dark spine
+  '####..###..#########..#........#', // 16 Reactor East (23..30)
+  '#.......#..#.......#..#..####..#', // 17
+  '#..###..#..######..#..#..#.....#', // 18
+  '#....#.............#.....#..#..#', // 19 Winding maintenance crawl-loop
+  '#.##.#####..#####..#######..#..#', // 20
+  '#..#.....#..#......#........#..#', // 21 Cargo SW | Bedrooms/Cabins SE
+  '#..####..#..#..##..#..####..#..#', // 22
+  '#.....#........#......#.....#..#', // 23
+  '####..#######..#######..###.#..#', // 24
+  '#.......#...........#.....#....#', // 25 Cargo S | Cryo Bay (10..19) | Cabins S
+  '#..###..#...........#..#..###..#', // 26
+  '#..#....#...........#..#....#..#', // 27
+  '#..#..###...........#..###..#..#', // 28
+  '#.......#...........#.......#..#', // 29 Dead-end maintenance closet & bedroom suites
+  '#.......#...........#..........#', // 30
+  '################################', // 31
 ];
 
+export const SECURITY_TERMINAL_CELL = { col: 16, row: 11 };
+
 export const EXIT_DOOR_CELLS: [number, number][] = [
-  [4, 18],
-  [4, 19],
+  [4, 27],
+  [4, 28],
 ];
 
 export interface DrawerPlacement {
   id: string;
   col: number;
   row: number;
-  offsetX: number; // fraction of CELL_SIZE (-0.3..0.3)
+  offsetX: number;
   offsetZ: number;
-  rotY: number; // facing direction (radians)
+  rotY: number;
   loot: SupplyType | null;
 }
 
@@ -70,88 +82,134 @@ export interface LightPlacement {
   flicker?: boolean;
 }
 
-export const DRAWER_PLACEMENTS: DrawerPlacement[] = [
-  // Medbay (West: rows 9..13, cols 1..4)
-  { id: 'd_med_1', col: 1, row: 9, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2, loot: 'medkit' },
-  { id: 'd_med_2', col: 1, row: 10, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2, loot: 'bandage' },
-  { id: 'd_med_3', col: 1, row: 13, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2, loot: 'bandage' },
-  // Bridge (North-West: rows 1..3, cols 1..6)
-  { id: 'd_brg_1', col: 1, row: 2, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2, loot: 'battery' },
-  { id: 'd_brg_2', col: 6, row: 2, offsetX: 0.25, offsetZ: 0, rotY: -Math.PI / 2, loot: 'shared_ammo' },
-  // Armory (North-Mid: rows 1..3, cols 8..13)
-  { id: 'd_arm_1', col: 8, row: 1, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2, loot: 'ammo_pickup' },
-  { id: 'd_arm_2', col: 13, row: 1, offsetX: 0.25, offsetZ: 0, rotY: -Math.PI / 2, loot: 'shared_ammo' },
-  { id: 'd_arm_3', col: 10, row: 1, offsetX: 0, offsetZ: -0.25, rotY: 0, loot: 'ammo_pickup' },
-  // Central Lab (rows 11..12, cols 10..13)
-  { id: 'd_lab_1', col: 10, row: 11, offsetX: -0.22, offsetZ: 0, rotY: Math.PI / 2, loot: 'medkit' },
-  { id: 'd_lab_2', col: 13, row: 12, offsetX: 0.22, offsetZ: 0, rotY: -Math.PI / 2, loot: 'battery' },
-  // Reactor (East: rows 9..13, cols 19..22)
-  { id: 'd_rea_1', col: 22, row: 9, offsetX: 0.25, offsetZ: 0, rotY: -Math.PI / 2, loot: 'battery' },
-  { id: 'd_rea_2', col: 22, row: 13, offsetX: 0.25, offsetZ: 0, rotY: -Math.PI / 2, loot: 'shared_ammo' },
-  // Cargo Bay (SW: rows 17..22, cols 1..6)
-  { id: 'd_crg_1', col: 1, row: 18, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2, loot: 'ammo_pickup' },
-  { id: 'd_crg_2', col: 1, row: 21, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2, loot: 'battery' },
-  { id: 'd_crg_3', col: 5, row: 22, offsetX: 0, offsetZ: 0.25, rotY: Math.PI, loot: null },
-  // Crew Quarters (SE: rows 17..22, cols 17..22)
-  { id: 'd_crw_1', col: 22, row: 18, offsetX: 0.25, offsetZ: 0, rotY: -Math.PI / 2, loot: 'bandage' },
-  { id: 'd_crw_2', col: 22, row: 21, offsetX: 0.25, offsetZ: 0, rotY: -Math.PI / 2, loot: 'battery' },
-  { id: 'd_crw_3', col: 18, row: 22, offsetX: 0, offsetZ: 0.25, rotY: Math.PI, loot: 'medkit' },
-  // Cryo Bay starter cabinets
-  { id: 'd_cry_1', col: 8, row: 22, offsetX: -0.22, offsetZ: 0.22, rotY: Math.PI * 0.75, loot: 'bandage' },
-  { id: 'd_cry_2', col: 15, row: 22, offsetX: 0.22, offsetZ: 0.22, rotY: -Math.PI * 0.75, loot: 'ammo_pickup' },
+const RANDOM_LOOT_POOL: (SupplyType | null)[] = [
+  'bandage',
+  'battery',
+  'ammo_pickup',
+  'shared_ammo',
+  'medkit',
+  null,
+  'battery',
+  'ammo_pickup',
+  null,
+  'bandage',
 ];
 
+export function generateDrawerPlacements(): DrawerPlacement[] {
+  const specs: Omit<DrawerPlacement, 'loot'>[] = [
+    // Bridge & Command Offices (North-West)
+    { id: 'dr_brg_1', col: 1, row: 2, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_brg_2', col: 7, row: 2, offsetX: 0.25, offsetZ: 0, rotY: -Math.PI / 2 },
+    { id: 'dr_off_1', col: 9, row: 1, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_off_2', col: 14, row: 1, offsetX: 0.25, offsetZ: 0, rotY: -Math.PI / 2 },
+    { id: 'dr_off_3', col: 12, row: 3, offsetX: 0, offsetZ: -0.25, rotY: 0 },
+    // Storage N & Maintenance Alcoves
+    { id: 'dr_sto_n1', col: 17, row: 1, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_sto_n2', col: 23, row: 1, offsetX: 0.25, offsetZ: 0, rotY: -Math.PI / 2 },
+    { id: 'dr_sto_n3', col: 19, row: 3, offsetX: -0.22, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_mnt_1', col: 21, row: 5, offsetX: 0, offsetZ: -0.24, rotY: 0 },
+    { id: 'dr_mnt_2', col: 28, row: 8, offsetX: 0, offsetZ: -0.2, rotY: 0 },
+    // Medbay (West)
+    { id: 'dr_med_1', col: 1, row: 8, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_med_2', col: 1, row: 11, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_med_3', col: 1, row: 14, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_med_4', col: 4, row: 13, offsetX: 0.22, offsetZ: 0, rotY: -Math.PI / 2 },
+    // Locked Security Armory (Reward cache! rows 13..15, cols 12..14)
+    { id: 'dr_sec_1', col: 12, row: 13, offsetX: 0, offsetZ: -0.22, rotY: 0 },
+    { id: 'dr_sec_2', col: 14, row: 14, offsetX: 0.22, offsetZ: 0, rotY: -Math.PI / 2 },
+    { id: 'dr_sec_3', col: 13, row: 15, offsetX: 0, offsetZ: 0.22, rotY: Math.PI },
+    // Reactor Engineering (East)
+    { id: 'dr_rea_1', col: 30, row: 15, offsetX: 0.25, offsetZ: 0, rotY: -Math.PI / 2 },
+    { id: 'dr_rea_2', col: 30, row: 18, offsetX: 0.25, offsetZ: 0, rotY: -Math.PI / 2 },
+    { id: 'dr_rea_3', col: 26, row: 19, offsetX: 0, offsetZ: -0.22, rotY: 0 },
+    // Cargo Bay (South-West)
+    { id: 'dr_crg_1', col: 1, row: 17, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_crg_2', col: 1, row: 23, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_crg_3', col: 1, row: 27, offsetX: -0.25, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_crg_4', col: 6, row: 30, offsetX: 0.22, offsetZ: 0.22, rotY: Math.PI },
+    // Crew Bedrooms & Cabins (South-East)
+    { id: 'dr_bed_1', col: 21, row: 21, offsetX: -0.24, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_bed_2', col: 27, row: 22, offsetX: 0.24, offsetZ: 0, rotY: -Math.PI / 2 },
+    { id: 'dr_bed_3', col: 21, row: 27, offsetX: -0.24, offsetZ: 0, rotY: Math.PI / 2 },
+    { id: 'dr_bed_4', col: 26, row: 30, offsetX: 0, offsetZ: 0.25, rotY: Math.PI },
+    { id: 'dr_bed_5', col: 30, row: 30, offsetX: 0.25, offsetZ: 0.22, rotY: -Math.PI * 0.75 },
+    // Cryo Bay starter cabinets
+    { id: 'dr_cry_1', col: 9, row: 29, offsetX: -0.22, offsetZ: 0.2, rotY: Math.PI * 0.75 },
+    { id: 'dr_cry_2', col: 19, row: 29, offsetX: 0.22, offsetZ: 0.2, rotY: -Math.PI * 0.75 },
+    { id: 'dr_cry_3', col: 14, row: 30, offsetX: 0, offsetZ: 0.25, rotY: Math.PI },
+  ];
+
+  // Guarantee essential supplies in fixed critical drawers, randomize the rest
+  const fixedLoot: Record<string, SupplyType | null> = {
+    dr_cry_1: 'bandage',
+    dr_cry_2: 'battery',
+    dr_cry_3: 'ammo_pickup',
+    dr_med_2: 'medkit',
+    dr_med_3: 'bandage',
+    dr_sec_1: 'shared_ammo',
+    dr_sec_2: 'medkit',
+    dr_sec_3: 'ammo_pickup',
+    dr_brg_1: 'battery',
+    dr_rea_1: 'battery',
+  };
+
+  return specs.map((s, idx) => ({
+    ...s,
+    loot:
+      s.id in fixedLoot
+        ? fixedLoot[s.id]
+        : RANDOM_LOOT_POOL[(idx + Math.floor(Math.random() * RANDOM_LOOT_POOL.length)) % RANDOM_LOOT_POOL.length],
+  }));
+}
+
 export const WORLD_SUPPLIES: WorldSupplyPlacement[] = [
-  // Starter supplies in Cryo Bay & nearby corridors
-  { id: 'ws_1', col: 11, row: 18, offsetX: -0.2, offsetZ: 0, loot: 'battery' },
-  { id: 'ws_2', col: 12, row: 18, offsetX: 0.2, offsetZ: 0, loot: 'shared_ammo' },
-  // Corridor & room pickups
-  { id: 'ws_3', col: 9, row: 7, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
-  { id: 'ws_4', col: 3, row: 11, offsetX: 0, offsetZ: 0, loot: 'bandage' },
-  { id: 'ws_5', col: 20, row: 11, offsetX: 0, offsetZ: 0, loot: 'battery' },
-  { id: 'ws_6', col: 12, row: 3, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
-  { id: 'ws_7', col: 4, row: 20, offsetX: 0, offsetZ: 0, loot: 'shared_ammo' },
-  { id: 'ws_8', col: 20, row: 20, offsetX: 0, offsetZ: 0, loot: 'bandage' },
-  { id: 'ws_9', col: 16, row: 15, offsetX: 0, offsetZ: 0, loot: 'battery' },
-  { id: 'ws_10', col: 7, row: 15, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
+  { id: 'ws_1', col: 12, row: 26, offsetX: 0, offsetZ: 0, loot: 'battery' },
+  { id: 'ws_2', col: 16, row: 26, offsetX: 0, offsetZ: 0, loot: 'shared_ammo' },
+  { id: 'ws_3', col: 6, row: 15, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
+  { id: 'ws_4', col: 20, row: 15, offsetX: 0, offsetZ: 0, loot: 'bandage' },
+  { id: 'ws_5', col: 15, row: 8, offsetX: 0, offsetZ: 0, loot: 'battery' },
+  { id: 'ws_6', col: 25, row: 5, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
+  { id: 'ws_7', col: 4, row: 21, offsetX: 0, offsetZ: 0, loot: 'shared_ammo' },
+  { id: 'ws_8', col: 25, row: 25, offsetX: 0, offsetZ: 0, loot: 'medkit' },
+  { id: 'ws_9', col: 4, row: 6, offsetX: 0, offsetZ: 0, loot: 'battery' },
+  { id: 'ws_10', col: 29, row: 16, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
 ];
 
 export const EMERGENCY_LIGHTS: LightPlacement[] = [
-  { col: 11, row: 20, color: 0x38bdf8, intensity: 4.2, distance: 12 }, // Cryo Bay cool light
-  { col: 3, row: 11, color: 0x2dd4bf, intensity: 3.4, distance: 11 }, // Medbay
-  { col: 11, row: 2, color: 0xf59e0b, intensity: 3.2, distance: 11, flicker: true }, // Armory
-  { col: 3, row: 2, color: 0x60a5fa, intensity: 3.8, distance: 12 }, // Bridge
-  { col: 20, row: 11, color: 0x22d3ee, intensity: 4.8, distance: 13 }, // Reactor Core
-  { col: 11, row: 11, color: 0xef4444, intensity: 3.2, distance: 11, flicker: true }, // Central Lab red alert
-  { col: 11, row: 7, color: 0xd97706, intensity: 2.5, distance: 10, flicker: true }, // North corridor
-  { col: 11, row: 15, color: 0xd97706, intensity: 2.5, distance: 10 }, // South corridor
-  { col: 3, row: 20, color: 0xf97316, intensity: 2.6, distance: 10 }, // Cargo
-  { col: 20, row: 20, color: 0x93c5fd, intensity: 2.6, distance: 10 }, // Crew Quarters
-  { col: 18, row: 5, color: 0xef4444, intensity: 3.5, distance: 10, flicker: true }, // Exit Airlock approach
+  { col: 14, row: 28, color: 0x38bdf8, intensity: 3.4, distance: 12 }, // Cryo Bay
+  { col: 4, row: 2, color: 0x60a5fa, intensity: 3.0, distance: 11 }, // Bridge
+  { col: 2, row: 11, color: 0x2dd4bf, intensity: 2.3, distance: 9, flicker: true }, // Medbay
+  { col: 13, row: 14, color: 0xef4444, intensity: 2.2, distance: 9, flicker: true }, // Security Armory
+  { col: 26, row: 16, color: 0x22d3ee, intensity: 3.8, distance: 12 }, // Reactor
+  { col: 18, row: 15, color: 0xd97706, intensity: 1.8, distance: 9, flicker: true }, // Spine junction
+  { col: 15, row: 6, color: 0xef4444, intensity: 1.8, distance: 9, flicker: true }, // North hall
+  { col: 27, row: 6, color: 0xef4444, intensity: 2.8, distance: 10, flicker: true }, // Exit approach
+  { col: 4, row: 25, color: 0xf97316, intensity: 1.8, distance: 9, flicker: true }, // Cargo
+  { col: 25, row: 27, color: 0x93c5fd, intensity: 1.7, distance: 9 }, // Crew Cabins
 ];
 
 export const PLAYER_SPAWNS: { col: number; row: number; yaw: number }[] = [
-  { col: 10.5, row: 20.5, yaw: 0 },
-  { col: 12.5, row: 20.5, yaw: 0 },
-  { col: 10.5, row: 21.5, yaw: 0 },
-  { col: 12.5, row: 21.5, yaw: 0 },
+  { col: 13, row: 28, yaw: 0 },
+  { col: 15, row: 28, yaw: 0 },
+  { col: 13, row: 29, yaw: 0 },
+  { col: 15, row: 29, yaw: 0 },
 ];
 
 export const KEY_SPAWN_CELLS: { col: number; row: number }[] = [
-  { col: 4, row: 15 },
-  { col: 19, row: 15 },
-  { col: 7, row: 11 },
-  { col: 16, row: 11 },
-  { col: 11, row: 7 },
-  { col: 3, row: 7 },
-  { col: 19, row: 7 },
-  { col: 10, row: 2 },
-  { col: 3, row: 2 },
-  { col: 20, row: 11 },
-  { col: 3, row: 18 },
-  { col: 20, row: 18 },
-  { col: 11, row: 11 },
-  { col: 17, row: 5 },
+  { col: 3, row: 15 },
+  { col: 18, row: 15 },
+  { col: 24, row: 16 },
+  { col: 15, row: 19 },
+  { col: 9, row: 19 },
+  { col: 25, row: 21 },
+  { col: 4, row: 21 },
+  { col: 15, row: 9 },
+  { col: 23, row: 9 },
+  { col: 7, row: 6 },
+  { col: 20, row: 5 },
+  { col: 10, row: 3 },
+  { col: 6, row: 3 },
+  { col: 28, row: 9 },
 ];
 
 export function cellToWorld(col: number, row: number): { x: number; z: number } {
@@ -169,27 +227,32 @@ export function worldToCell(x: number, z: number): { col: number; row: number } 
   return { col, row };
 }
 
-export function isWallCell(col: number, row: number, exitUnlocked: boolean): boolean {
+export function isWallCell(
+  col: number,
+  row: number,
+  exitUnlocked: boolean,
+  securityUnlocked = false
+): boolean {
   if (row < 0 || row >= GRID_ROWS || col < 0 || col >= GRID_COLS) return true;
   const ch = SHIP_MAP[row][col];
   if (ch === '#' || ch === 'G') return true;
-  if (!exitUnlocked) {
-    if ((row === 4 && (col === 18 || col === 19))) return true;
-  }
+  if (ch === 'D' && !exitUnlocked) return true;
+  if (ch === 'S' && !securityUnlocked) return true;
   return false;
 }
 
 export function isExitZone(x: number, z: number): boolean {
   const { col, row } = worldToCell(x, z);
   if (row < 0 || row >= GRID_ROWS || col < 0 || col >= GRID_COLS) return false;
-  return SHIP_MAP[row][col] === 'X' || (row <= 2 && col >= 17 && col <= 20);
+  return SHIP_MAP[row][col] === 'X';
 }
 
 export function resolveCircleGridCollision(
   x: number,
   z: number,
   radius: number,
-  exitUnlocked: boolean
+  exitUnlocked: boolean,
+  securityUnlocked: boolean
 ): { x: number; z: number } {
   let nx = x;
   let nz = z;
@@ -197,7 +260,7 @@ export function resolveCircleGridCollision(
 
   for (let r = row - 1; r <= row + 1; r++) {
     for (let c = col - 1; c <= col + 1; c++) {
-      if (!isWallCell(c, r, exitUnlocked)) continue;
+      if (!isWallCell(c, r, exitUnlocked, securityUnlocked)) continue;
 
       const center = cellToWorld(c, r);
       const half = CELL_SIZE * 0.5;
@@ -219,7 +282,6 @@ export function resolveCircleGridCollision(
           nx += (dx / dist) * push;
           nz += (dz / dist) * push;
         } else {
-          // Fallback push out along shallowest axis
           const penLeft = Math.abs(nx - minX);
           const penRight = Math.abs(maxX - nx);
           const penTop = Math.abs(nz - minZ);
@@ -235,11 +297,11 @@ export function resolveCircleGridCollision(
   }
 
   const propColliders = [
-    { col: 8.6, row: 17.6, r: 0.72 },
-    { col: 14.4, row: 17.6, r: 0.72 },
-    { col: 8.6, row: 21.6, r: 0.72 },
-    { col: 14.4, row: 21.6, r: 0.72 },
-    { col: 20.5, row: 11, r: 1.42 },
+    { col: 10.6, row: 25.6, r: 0.68 },
+    { col: 18.4, row: 25.6, r: 0.68 },
+    { col: 10.6, row: 29.6, r: 0.68 },
+    { col: 18.4, row: 29.6, r: 0.68 },
+    { col: 27.5, row: 16, r: 1.35 },
   ];
 
   for (let i = 0; i < propColliders.length; i++) {
@@ -269,22 +331,22 @@ export function hasLineOfSight(
   z1: number,
   x2: number,
   z2: number,
-  exitUnlocked: boolean
+  exitUnlocked: boolean,
+  securityUnlocked = false
 ): boolean {
   const dx = x2 - x1;
   const dz = z2 - z1;
   const dist = Math.hypot(dx, dz);
   if (dist < 0.01) return true;
-  const steps = Math.ceil(dist / 0.45);
+  const steps = Math.ceil(dist / 0.4);
   for (let i = 1; i < steps; i++) {
     const t = i / steps;
     const { col, row } = worldToCell(x1 + dx * t, z1 + dz * t);
-    if (isWallCell(col, row, exitUnlocked)) return false;
+    if (isWallCell(col, row, exitUnlocked, securityUnlocked)) return false;
   }
   return true;
 }
 
-// Pre-allocated BFS buffers for zero-GC Key pathfinding
 const bfsVisited = new Int32Array(GRID_ROWS * GRID_COLS);
 const bfsParent = new Int32Array(GRID_ROWS * GRID_COLS);
 const bfsQueue = new Int32Array(GRID_ROWS * GRID_COLS);
@@ -295,14 +357,15 @@ export function findNextPathTarget(
   fromZ: number,
   toX: number,
   toZ: number,
-  exitUnlocked: boolean
+  exitUnlocked: boolean,
+  securityUnlocked = false
 ): { x: number; z: number } {
   const start = worldToCell(fromX, fromZ);
   const goal = worldToCell(toX, toZ);
   if (start.col === goal.col && start.row === goal.row) {
     return { x: toX, z: toZ };
   }
-  if (isWallCell(goal.col, goal.row, exitUnlocked)) {
+  if (isWallCell(goal.col, goal.row, exitUnlocked, securityUnlocked)) {
     return { x: toX, z: toZ };
   }
 
@@ -344,7 +407,7 @@ export function findNextPathTarget(
       if (nc < 0 || nc >= GRID_COLS || nr < 0 || nr >= GRID_ROWS) continue;
       const nIdx = nr * GRID_COLS + nc;
       if (bfsVisited[nIdx] === bfsToken) continue;
-      if (isWallCell(nc, nr, exitUnlocked)) continue;
+      if (isWallCell(nc, nr, exitUnlocked, securityUnlocked)) continue;
       bfsVisited[nIdx] = bfsToken;
       bfsParent[nIdx] = cur;
       bfsQueue[tail++] = nIdx;
@@ -364,14 +427,15 @@ export function findNextPathTarget(
 
 export function getSectorName(x: number, z: number): string {
   const { col, row } = worldToCell(x, z);
-  if (row <= 4 && col <= 6) return 'BRIDGE';
-  if (row <= 4 && col >= 8 && col <= 13) return 'ARMORY';
-  if (row <= 4 && col >= 16) return 'EXIT AIRLOCK';
-  if (row >= 9 && row <= 13 && col <= 4) return 'MEDBAY';
-  if (row >= 9 && row <= 13 && col >= 19) return 'REACTOR CORE';
-  if (row >= 10 && row <= 13 && col >= 9 && col <= 14) return 'CENTRAL LAB';
-  if (row >= 17 && col <= 6) return 'CARGO BAY';
-  if (row >= 17 && col >= 8 && col <= 15) return 'CRYO BAY';
-  if (row >= 17 && col >= 17) return 'CREW QUARTERS';
-  return 'CORRIDOR DECK';
+  if (row <= 5 && col <= 7) return 'BRIDGE';
+  if (row <= 5 && col >= 9 && col <= 14) return 'ADMIN OFFICES';
+  if (row <= 6 && col >= 16 && col <= 23) return 'NORTH STORAGE';
+  if (row <= 5 && col >= 25) return 'EXIT AIRLOCK';
+  if (row >= 7 && row <= 14 && col <= 6) return 'MEDBAY';
+  if (row >= 13 && row <= 16 && col >= 11 && col <= 14) return 'SECURITY ARMORY';
+  if (row >= 14 && row <= 20 && col >= 23) return 'REACTOR CORE';
+  if (row >= 16 && col <= 7) return 'CARGO BAY';
+  if (row >= 24 && col >= 9 && col <= 19) return 'CRYO BAY';
+  if (row >= 21 && col >= 20) return 'CREW CABINS';
+  return 'MAINTENANCE MAZE';
 }

@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Gamepad2,
   Keyboard,
   Play,
   RotateCcw,
@@ -12,28 +13,66 @@ import {
   DEFAULT_SETTINGS,
   GameHudSnapshot,
   GameSettings,
-  PLAYER_CONTROL_HINTS,
+  JoinedDeviceSlot,
+  KeyboardKeybinds,
+  MenuNavEvent,
+  getControlHintsForDevice,
 } from '../game/types';
 
 interface SettingsModalProps {
   settings: GameSettings;
   onChange: (next: GameSettings) => void;
   onClose: () => void;
+  subscribeNav: (cb: (ev: MenuNavEvent) => void) => () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onChange,
   onClose,
+  subscribeNav,
 }) => {
+  // 0..9 rows
+  const [focusRow, setFocusRow] = useState(0);
+
   const update = <K extends keyof GameSettings>(key: K, val: GameSettings[K]) => {
     onChange({ ...settings, [key]: val });
   };
 
+  useEffect(() => {
+    return subscribeNav((ev) => {
+      if (ev === 'up') {
+        setFocusRow((r) => (r + 9) % 10);
+      } else if (ev === 'down') {
+        setFocusRow((r) => (r + 1) % 10);
+      } else if (ev === 'back' || ev === 'pause') {
+        onClose();
+      } else if (ev === 'left' || ev === 'right') {
+        const dir = ev === 'right' ? 1 : -1;
+        if (focusRow === 0) update('masterVolume', Math.max(0, Math.min(1, +(settings.masterVolume + dir * 0.05).toFixed(2))));
+        else if (focusRow === 1) update('ambienceVolume', Math.max(0, Math.min(1, +(settings.ambienceVolume + dir * 0.05).toFixed(2))));
+        else if (focusRow === 2) update('mouseSensitivity', Math.max(0.3, Math.min(2.5, +(settings.mouseSensitivity + dir * 0.1).toFixed(1))));
+        else if (focusRow === 3) update('controllerSensitivity', Math.max(0.4, Math.min(3.0, +(settings.controllerSensitivity + dir * 0.1).toFixed(2))));
+        else if (focusRow === 4) update('controllerDeadzone', Math.max(0.05, Math.min(0.4, +(settings.controllerDeadzone + dir * 0.02).toFixed(2))));
+        else if (focusRow === 5) update('fov', Math.max(65, Math.min(95, settings.fov + dir * 2)));
+        else if (focusRow === 6) update('brightness', Math.max(0.75, Math.min(1.55, +(settings.brightness + dir * 0.05).toFixed(2))));
+        else if (focusRow === 7) update('invertY', !settings.invertY);
+        else if (focusRow === 8 || focusRow === 9) setFocusRow(focusRow === 8 ? 9 : 8);
+      } else if (ev === 'confirm') {
+        if (focusRow === 7) update('invertY', !settings.invertY);
+        else if (focusRow === 8) onChange({ ...DEFAULT_SETTINGS, keybinds: { ...DEFAULT_SETTINGS.keybinds } });
+        else if (focusRow === 9) onClose();
+      }
+    });
+  }, [subscribeNav, focusRow, settings, onClose, onChange]);
+
+  const rowCls = (idx: number) =>
+    `block p-2 -mx-2 transition-colors ${focusRow === idx ? 'ring-1 ring-sky-400 bg-sky-950/30' : ''}`;
+
   return (
-    <div className="fixed inset-0 z-40 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#090d14] border border-slate-700 p-6 font-mono text-slate-100 shadow-2xl">
-        <div className="flex items-center justify-between mb-5 border-b border-slate-800 pb-3">
+    <div className="fixed inset-0 z-40 bg-black/78 flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-[#090d14] border border-slate-700 p-6 font-mono text-slate-100 shadow-2xl max-h-[92vh] overflow-y-auto">
+        <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-3">
           <div className="flex items-center gap-2 text-sm font-bold tracking-[0.18em]">
             <Settings className="w-4 h-4 text-sky-400" />
             SYSTEM SETTINGS
@@ -47,8 +86,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="space-y-4 text-xs">
-          <label className="block">
+        <div className="space-y-3 text-xs">
+          <label className={rowCls(0)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>MASTER VOLUME</span>
               <span className="tabular-nums">{Math.round(settings.masterVolume * 100)}%</span>
@@ -64,7 +103,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </label>
 
-          <label className="block">
+          <label className={rowCls(1)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>HORROR AMBIENCE</span>
               <span className="tabular-nums">{Math.round(settings.ambienceVolume * 100)}%</span>
@@ -80,9 +119,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </label>
 
-          <label className="block">
+          <label className={rowCls(2)}>
             <div className="flex justify-between mb-1 text-slate-300">
-              <span>MOUSE SENSITIVITY (1P)</span>
+              <span>MOUSE SENSITIVITY</span>
               <span className="tabular-nums">{settings.mouseSensitivity.toFixed(1)}x</span>
             </div>
             <input
@@ -96,23 +135,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </label>
 
-          <label className="block">
+          <label className={rowCls(3)}>
             <div className="flex justify-between mb-1 text-slate-300">
-              <span>KEYBOARD TURN SPEED</span>
-              <span className="tabular-nums">{settings.turnSpeed.toFixed(1)}x</span>
+              <span>CONTROLLER LOOK SENSITIVITY</span>
+              <span className="tabular-nums">{settings.controllerSensitivity.toFixed(2)}x</span>
             </div>
             <input
               type="range"
-              min={0.5}
-              max={2.0}
-              step={0.1}
-              value={settings.turnSpeed}
-              onChange={(e) => update('turnSpeed', Number(e.target.value))}
+              min={0.4}
+              max={3.0}
+              step={0.05}
+              value={settings.controllerSensitivity}
+              onChange={(e) => update('controllerSensitivity', Number(e.target.value))}
               className="w-full accent-sky-400"
             />
           </label>
 
-          <label className="block">
+          <label className={rowCls(4)}>
+            <div className="flex justify-between mb-1 text-slate-300">
+              <span>CONTROLLER STICK DEADZONE</span>
+              <span className="tabular-nums">{Math.round(settings.controllerDeadzone * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0.05}
+              max={0.4}
+              step={0.02}
+              value={settings.controllerDeadzone}
+              onChange={(e) => update('controllerDeadzone', Number(e.target.value))}
+              className="w-full accent-sky-400"
+            />
+          </label>
+
+          <label className={rowCls(5)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>FIELD OF VIEW</span>
               <span className="tabular-nums">{settings.fov}°</span>
@@ -128,7 +183,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </label>
 
-          <label className="block">
+          <label className={rowCls(6)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>BRIGHTNESS / EXPOSURE</span>
               <span className="tabular-nums">{settings.brightness.toFixed(2)}</span>
@@ -144,8 +199,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </label>
 
-          <label className="flex items-center justify-between pt-1 cursor-pointer">
-            <span className="text-slate-300">INVERT MOUSE Y-AXIS</span>
+          <label className={`flex items-center justify-between pt-1 cursor-pointer ${rowCls(7)}`}>
+            <span className="text-slate-300">INVERT LOOK Y-AXIS</span>
             <input
               type="checkbox"
               checked={settings.invertY}
@@ -155,18 +210,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </label>
         </div>
 
-        <div className="flex gap-2.5 mt-6">
+        <div className="text-[10px] text-slate-400 mt-3 text-center">
+          D-PAD UP/DOWN: SELECT · LEFT/RIGHT: ADJUST · B / ESC: CLOSE
+        </div>
+
+        <div className="flex gap-2.5 mt-4">
           <button
             type="button"
-            onClick={() => onChange({ ...DEFAULT_SETTINGS })}
-            className="flex-1 py-2 border border-slate-700 text-slate-300 hover:text-white text-xs cursor-pointer"
+            onClick={() => onChange({ ...DEFAULT_SETTINGS, keybinds: { ...DEFAULT_SETTINGS.keybinds } })}
+            className={`flex-1 py-2 border text-slate-300 hover:text-white text-xs cursor-pointer ${
+              focusRow === 8 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
+            }`}
           >
             RESET DEFAULTS
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-2 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer"
+            className={`flex-1 py-2 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer ${
+              focusRow === 9 ? 'ring-2 ring-white' : ''
+            }`}
           >
             DONE
           </button>
@@ -176,46 +239,155 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   );
 };
 
-export const ControlsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+interface ControlsModalProps {
+  settings: GameSettings;
+  joinedSlots: JoinedDeviceSlot[];
+  onChangeSettings: (next: GameSettings) => void;
+  onClose: () => void;
+  subscribeNav: (cb: (ev: MenuNavEvent) => void) => () => void;
+}
+
+export const ControlsModal: React.FC<ControlsModalProps> = ({
+  settings,
+  joinedSlots,
+  onChangeSettings,
+  onClose,
+  subscribeNav,
+}) => {
+  const [rebindingKey, setRebindingKey] = useState<keyof KeyboardKeybinds | null>(null);
+
+  useEffect(() => {
+    if (!rebindingKey) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code !== 'Escape') {
+        onChangeSettings({
+          ...settings,
+          keybinds: { ...settings.keybinds, [rebindingKey]: e.code },
+        });
+      }
+      setRebindingKey(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [rebindingKey, settings, onChangeSettings]);
+
+  useEffect(() => {
+    return subscribeNav((ev) => {
+      if (rebindingKey) return;
+      if (ev === 'back' || ev === 'confirm' || ev === 'pause') {
+        onClose();
+      }
+    });
+  }, [subscribeNav, onClose, rebindingKey]);
+
+  const kbHints = getControlHintsForDevice('keyboard_mouse', settings.keybinds);
+  const padHints = getControlHintsForDevice('gamepad', settings.keybinds);
+
+  const rebindRows: { key: keyof KeyboardKeybinds; label: string }[] = [
+    { key: 'interact', label: 'Interact / Search / Revive' },
+    { key: 'reload', label: 'Reload Weapon' },
+    { key: 'flashlight', label: 'Toggle Flashlight' },
+    { key: 'jump', label: 'Jump' },
+    { key: 'cycleWeapon', label: 'Switch Weapon' },
+    { key: 'cycleSlot', label: 'Cycle Inventory Slot' },
+    { key: 'useItem', label: 'Use Selected Item' },
+  ];
+
   return (
-    <div className="fixed inset-0 z-40 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl bg-[#090d14] border border-slate-700 p-6 font-mono text-slate-100 shadow-2xl max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 z-40 bg-black/80 flex items-center justify-center p-4">
+      <div className="w-full max-w-3xl bg-[#090d14] border border-slate-700 p-6 font-mono text-slate-100 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-3">
           <div className="flex items-center gap-2 text-sm font-bold tracking-[0.18em]">
             <Keyboard className="w-4 h-4 text-sky-400" />
-            LOCAL CO-OP CONTROLS (1–4 PLAYERS + GAMEPADS)
+            ADAPTIVE CONTROLS &amp; KEYBINDS
           </div>
-          <button type="button" onClick={onClose} className="text-slate-400 hover:text-white cursor-pointer">
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-slate-400 hover:text-white cursor-pointer"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-          {PLAYER_CONTROL_HINTS.map((h, i) => (
-            <div key={i} className="bg-[#0d131c] border border-slate-800 p-3 space-y-1.5">
-              <div className="font-bold text-sky-400 tracking-widest mb-1">PLAYER {i + 1}</div>
-              <div className="flex justify-between"><span className="text-slate-400">Move</span><span>{h.move}</span></div>
-              <div className="flex justify-between"><span className="text-slate-400">Aim / Turn</span><span>{h.turn}</span></div>
-              <div className="flex justify-between"><span className="text-slate-400">Fire Weapon</span><span>{h.fire}</span></div>
-              <div className="flex justify-between"><span className="text-slate-400">Search / Pick Up / Revive</span><span>{h.interact}</span></div>
-              <div className="flex justify-between"><span className="text-slate-400">Flashlight</span><span>{h.flash}</span></div>
-              <div className="flex justify-between"><span className="text-slate-400">Reload</span><span>{h.reload}</span></div>
-              <div className="flex justify-between"><span className="text-slate-400">Switch Weapon</span><span>{h.weapon}</span></div>
-              <div className="flex justify-between"><span className="text-slate-400">Cycle Slot / Use Item</span><span>{h.slotUse}</span></div>
-            </div>
-          ))}
-        </div>
+        {/* Active Joined Devices Preview */}
+        {joinedSlots.length > 0 && (
+          <div className="mb-4 flex flex-wrap gap-2">
+            {joinedSlots.map((slot) => (
+              <div
+                key={slot.deviceId}
+                className="flex items-center gap-2 bg-[#0d131c] border border-slate-700 px-2.5 py-1 text-[11px]"
+              >
+                <span className="w-2 h-2" style={{ backgroundColor: slot.color }} />
+                <span className="font-bold">{slot.playerLabel}:</span>
+                <span className="text-sky-300">
+                  {slot.deviceType === 'keyboard_mouse' ? 'Keyboard & Mouse' : slot.deviceName}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
 
-        <div className="mt-4 text-[11px] text-slate-400">
-          USB/Bluetooth gamepads are also mapped automatically (Left Stick Move, Right Stick Turn, RT Fire, X Interact, Y Flashlight, B Reload, RB Weapon, LB Cycle Slot, LT/D-Up Use Item).
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          {/* Keyboard & Mouse */}
+          <div className="bg-[#0d131c] border border-slate-800 p-4 space-y-2">
+            <div className="flex items-center gap-2 font-bold text-sky-400 tracking-widest mb-2">
+              <Keyboard className="w-4 h-4" />
+              KEYBOARD &amp; MOUSE
+            </div>
+            <div className="flex justify-between"><span className="text-slate-400">Move</span><span>{kbHints.move}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Look / Camera</span><span>{kbHints.look}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Shoot / Aim</span><span>LMB / RMB</span></div>
+            {rebindRows.map((row) => (
+              <div key={row.key} className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">{row.label}</span>
+                <button
+                  type="button"
+                  onClick={() => setRebindingKey(row.key)}
+                  className={`px-2 py-0.5 border text-[11px] cursor-pointer ${
+                    rebindingKey === row.key
+                      ? 'border-amber-400 bg-amber-950/60 text-amber-200'
+                      : 'border-slate-700 bg-[#121a26] hover:border-sky-400 text-slate-200'
+                  }`}
+                >
+                  {rebindingKey === row.key
+                    ? 'PRESS KEY...'
+                    : settings.keybinds[row.key].replace(/^Key/, '').replace(/^Digit/, '')}
+                </button>
+              </div>
+            ))}
+            <div className="flex justify-between"><span className="text-slate-400">Pause Menu</span><span>ESC</span></div>
+          </div>
+
+          {/* Controller */}
+          <div className="bg-[#0d131c] border border-slate-800 p-4 space-y-2">
+            <div className="flex items-center gap-2 font-bold text-emerald-400 tracking-widest mb-2">
+              <Gamepad2 className="w-4 h-4" />
+              CONTROLLER / GAMEPAD
+            </div>
+            <div className="flex justify-between"><span className="text-slate-400">Move Character</span><span>{padHints.move}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Camera / POV Look</span><span>{padHints.look}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Shoot / Aim</span><span>{padHints.shoot} / {padHints.aim}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Interact / Confirm</span><span>{padHints.interact} / Cross</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Jump / Back (Menus)</span><span>{padHints.jump} / Circle</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Reload</span><span>{padHints.reload} / Square</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Switch Weapon</span><span>{padHints.weapon} / Triangle</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Flashlight</span><span>{padHints.flashlight}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Use Active Slot</span><span>{padHints.useItem}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Cycle Slot</span><span>{padHints.slot}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Menu Navigation</span><span>D-Pad / Left Stick</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Pause Menu</span><span>{padHints.pause}</span></div>
+          </div>
         </div>
 
         <button
           type="button"
           onClick={onClose}
-          className="mt-5 w-full py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs tracking-widest cursor-pointer"
+          className="mt-5 w-full py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs tracking-widest ring-2 ring-sky-400 cursor-pointer"
         >
-          CLOSE
+          CLOSE (A / B / ESC)
         </button>
       </div>
     </div>
@@ -228,6 +400,7 @@ interface PauseMenuProps {
   onOpenSettings: () => void;
   onOpenControls: () => void;
   onQuit: () => void;
+  subscribeNav: (cb: (ev: MenuNavEvent) => void) => () => void;
 }
 
 export const PauseMenu: React.FC<PauseMenuProps> = ({
@@ -236,9 +409,27 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
   onOpenSettings,
   onOpenControls,
   onQuit,
+  subscribeNav,
 }) => {
+  const [focusIdx, setFocusIdx] = useState(0);
+
+  useEffect(() => {
+    return subscribeNav((ev) => {
+      if (ev === 'up') setFocusIdx((i) => (i + 4) % 5);
+      else if (ev === 'down') setFocusIdx((i) => (i + 1) % 5);
+      else if (ev === 'back' || ev === 'pause') onResume();
+      else if (ev === 'confirm') {
+        if (focusIdx === 0) onResume();
+        else if (focusIdx === 1) onOpenSettings();
+        else if (focusIdx === 2) onOpenControls();
+        else if (focusIdx === 3) onRestart();
+        else onQuit();
+      }
+    });
+  }, [subscribeNav, focusIdx, onResume, onOpenSettings, onOpenControls, onRestart, onQuit]);
+
   return (
-    <div className="fixed inset-0 z-30 bg-black/72 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-30 bg-black/75 flex items-center justify-center p-4">
       <div className="w-full max-w-sm bg-[#080c12] border border-slate-700 p-6 font-mono text-slate-100 shadow-2xl">
         <div className="text-center mb-6">
           <div className="text-[10px] tracking-[0.26em] text-amber-400 mb-1">SIMULATION SUSPENDED</div>
@@ -249,7 +440,9 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
           <button
             type="button"
             onClick={onResume}
-            className="w-full py-3 bg-sky-600 hover:bg-sky-500 text-white font-bold tracking-widest flex items-center justify-center gap-2 cursor-pointer"
+            className={`w-full py-3 bg-sky-600 hover:bg-sky-500 text-white font-bold tracking-widest flex items-center justify-center gap-2 cursor-pointer ${
+              focusIdx === 0 ? 'ring-2 ring-white' : ''
+            }`}
           >
             <Play className="w-3.5 h-3.5 fill-current" />
             RESUME MISSION
@@ -257,28 +450,36 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="w-full py-2.5 bg-[#0f1622] hover:bg-[#162033] border border-slate-700 tracking-widest cursor-pointer"
+            className={`w-full py-2.5 bg-[#0f1622] hover:bg-[#162033] border tracking-widest cursor-pointer ${
+              focusIdx === 1 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
+            }`}
           >
             SETTINGS
           </button>
           <button
             type="button"
             onClick={onOpenControls}
-            className="w-full py-2.5 bg-[#0f1622] hover:bg-[#162033] border border-slate-700 tracking-widest cursor-pointer"
+            className={`w-full py-2.5 bg-[#0f1622] hover:bg-[#162033] border tracking-widest cursor-pointer ${
+              focusIdx === 2 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
+            }`}
           >
             CONTROLS
           </button>
           <button
             type="button"
             onClick={onRestart}
-            className="w-full py-2.5 bg-[#0f1622] hover:bg-[#162033] border border-slate-700 tracking-widest cursor-pointer"
+            className={`w-full py-2.5 bg-[#0f1622] hover:bg-[#162033] border tracking-widest cursor-pointer ${
+              focusIdx === 3 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
+            }`}
           >
             RESTART DECK
           </button>
           <button
             type="button"
             onClick={onQuit}
-            className="w-full py-2.5 bg-red-950/60 hover:bg-red-900/70 border border-red-800/70 text-red-200 tracking-widest cursor-pointer"
+            className={`w-full py-2.5 bg-red-950/60 hover:bg-red-900/70 border text-red-200 tracking-widest cursor-pointer ${
+              focusIdx === 4 ? 'border-red-400 ring-2 ring-red-400' : 'border-red-800/70'
+            }`}
           >
             MAIN MENU
           </button>
@@ -293,9 +494,31 @@ interface EndScreenProps {
   hud: GameHudSnapshot;
   onRetry: () => void;
   onMenu: () => void;
+  subscribeNav: (cb: (ev: MenuNavEvent) => void) => () => void;
 }
 
-export const EndScreen: React.FC<EndScreenProps> = ({ victory, hud, onRetry, onMenu }) => {
+export const EndScreen: React.FC<EndScreenProps> = ({
+  victory,
+  hud,
+  onRetry,
+  onMenu,
+  subscribeNav,
+}) => {
+  const [focusIdx, setFocusIdx] = useState(0);
+
+  useEffect(() => {
+    return subscribeNav((ev) => {
+      if (ev === 'left' || ev === 'right' || ev === 'up' || ev === 'down') {
+        setFocusIdx((i) => (i === 0 ? 1 : 0));
+      } else if (ev === 'confirm') {
+        if (focusIdx === 0) onRetry();
+        else onMenu();
+      } else if (ev === 'back') {
+        onMenu();
+      }
+    });
+  }, [subscribeNav, focusIdx, onRetry, onMenu]);
+
   const mins = Math.floor(hud.elapsedSeconds / 60);
   const secs = Math.floor(hud.elapsedSeconds % 60)
     .toString()
@@ -338,7 +561,9 @@ export const EndScreen: React.FC<EndScreenProps> = ({ victory, hud, onRetry, onM
           <div className="border-t border-slate-800 pt-2 mt-2 space-y-1">
             {hud.players.map((p) => (
               <div key={p.id} className="flex justify-between text-[11px]">
-                <span style={{ color: p.color }}>{p.label}</span>
+                <span style={{ color: p.color }}>
+                  {p.label} ({p.deviceType === 'keyboard_mouse' ? 'KB+M' : 'PAD'})
+                </span>
                 <span className="text-slate-300 tabular-nums">
                   {p.kills} KILLS · {p.escaped ? 'ESCAPED' : p.downed ? 'LOST' : `${p.hp} HP`}
                 </span>
@@ -351,7 +576,9 @@ export const EndScreen: React.FC<EndScreenProps> = ({ victory, hud, onRetry, onM
           <button
             type="button"
             onClick={onRetry}
-            className="flex-1 py-3 bg-red-600 hover:bg-red-500 text-white font-bold tracking-widest flex items-center justify-center gap-2 cursor-pointer"
+            className={`flex-1 py-3 bg-red-600 hover:bg-red-500 text-white font-bold tracking-widest flex items-center justify-center gap-2 cursor-pointer ${
+              focusIdx === 0 ? 'ring-2 ring-white' : ''
+            }`}
           >
             <RotateCcw className="w-3.5 h-3.5" />
             PLAY AGAIN
@@ -359,7 +586,9 @@ export const EndScreen: React.FC<EndScreenProps> = ({ victory, hud, onRetry, onM
           <button
             type="button"
             onClick={onMenu}
-            className="flex-1 py-3 bg-[#0f1622] hover:bg-[#172233] border border-slate-700 text-slate-200 font-bold tracking-widest cursor-pointer"
+            className={`flex-1 py-3 bg-[#0f1622] hover:bg-[#172233] border border-slate-700 text-slate-200 font-bold tracking-widest cursor-pointer ${
+              focusIdx === 1 ? 'ring-2 ring-sky-400' : ''
+            }`}
           >
             MAIN MENU
           </button>

@@ -4,6 +4,8 @@ export type PlayerCount = 1 | 2 | 3 | 4;
 
 export type WeaponId = 'pistol' | 'rifle' | 'smg';
 
+export type InputDeviceType = 'keyboard_mouse' | 'gamepad';
+
 export type SupplyType =
   | 'shared_ammo'
   | 'ammo_pickup'
@@ -16,9 +18,10 @@ export interface WeaponSpec {
   name: string;
   damage: number;
   magSize: number;
-  fireInterval: number; // seconds between shots
-  reloadTime: number; // seconds
-  spread: number; // radians
+  fireInterval: number;
+  reloadTime: number;
+  spread: number;
+  aimSpread: number;
   range: number;
   automatic: boolean;
   recoil: number;
@@ -32,8 +35,9 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
     magSize: 12,
     fireInterval: 0.28,
     reloadTime: 1.15,
-    spread: 0.008,
-    range: 42,
+    spread: 0.01,
+    aimSpread: 0.0025,
+    range: 44,
     automatic: false,
     recoil: 0.055,
   },
@@ -44,8 +48,9 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
     magSize: 20,
     fireInterval: 0.22,
     reloadTime: 1.55,
-    spread: 0.004,
-    range: 65,
+    spread: 0.006,
+    aimSpread: 0.0012,
+    range: 68,
     automatic: true,
     recoil: 0.075,
   },
@@ -56,8 +61,9 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
     magSize: 32,
     fireInterval: 0.085,
     reloadTime: 1.35,
-    spread: 0.022,
-    range: 36,
+    spread: 0.025,
+    aimSpread: 0.008,
+    range: 38,
     automatic: true,
     recoil: 0.032,
   },
@@ -87,7 +93,7 @@ export const SUPPLY_VALUES = {
 export const MAX_PLAYER_HP = 100;
 export const INITIAL_FLASHLIGHT_CHARGE = 100;
 export const MAX_FLASHLIGHT_CHARGE = 400; // exceeds 300%
-export const FLASHLIGHT_DRAIN_PER_SEC = 2.1; // ~47s per 100%
+export const FLASHLIGHT_DRAIN_PER_SEC = 2.0;
 
 export interface SupplyMeta {
   type: SupplyType;
@@ -135,180 +141,146 @@ export const SUPPLY_META: Record<SupplyType, SupplyMeta> = {
   },
 };
 
-export interface PlayerControlsConfig {
-  forward: string[];
-  backward: string[];
-  left: string[];
-  right: string[];
-  turnLeft: string[];
-  turnRight: string[];
-  fire: string[];
-  interact: string[];
-  flashlight: string[];
-  reload: string[];
-  cycleWeapon: string[];
-  cycleSlot: string[];
-  useItem: string[];
+export interface KeyboardKeybinds {
+  forward: string;
+  backward: string;
+  left: string;
+  right: string;
+  interact: string;
+  reload: string;
+  flashlight: string;
+  jump: string;
+  cycleWeapon: string;
+  cycleSlot: string;
+  useItem: string;
 }
 
-export const DEFAULT_PLAYER_CONTROLS: Record<number, PlayerControlsConfig> = {
-  0: {
-    forward: ['KeyW'],
-    backward: ['KeyS'],
-    left: ['KeyA'],
-    right: ['KeyD'],
-    turnLeft: ['KeyQ'],
-    turnRight: ['KeyE'],
-    fire: ['Space'],
-    interact: ['KeyF'],
-    flashlight: ['KeyG'],
-    reload: ['KeyR'],
-    cycleWeapon: ['KeyZ'],
-    cycleSlot: ['KeyX'],
-    useItem: ['KeyC'],
-  },
-  1: {
-    forward: ['ArrowUp'],
-    backward: ['ArrowDown'],
-    left: ['ArrowLeft'],
-    right: ['ArrowRight'],
-    turnLeft: ['Comma', 'Numpad4'],
-    turnRight: ['Period', 'Numpad6'],
-    fire: ['Slash', 'Enter', 'Numpad0'],
-    interact: ['Semicolon', 'NumpadAdd'],
-    flashlight: ['Quote', 'NumpadSubtract'],
-    reload: ['BracketLeft', 'NumpadMultiply'],
-    cycleWeapon: ['BracketRight', 'NumpadDivide'],
-    cycleSlot: ['Backslash', 'Numpad1'],
-    useItem: ['ShiftRight', 'Numpad2'],
-  },
-  2: {
-    forward: ['KeyI'],
-    backward: ['KeyK'],
-    left: ['KeyJ'],
-    right: ['KeyL'],
-    turnLeft: ['KeyU'],
-    turnRight: ['KeyO'],
-    fire: ['KeyM'],
-    interact: ['KeyH'],
-    flashlight: ['KeyY'],
-    reload: ['KeyP'],
-    cycleWeapon: ['KeyN'],
-    cycleSlot: ['KeyB'],
-    useItem: ['KeyT'],
-  },
-  3: {
-    forward: ['Numpad8', 'Digit5'],
-    backward: ['Numpad5', 'KeyV'],
-    left: ['Numpad4', 'Digit4'],
-    right: ['Numpad6', 'Digit6'],
-    turnLeft: ['Numpad7', 'Digit3'],
-    turnRight: ['Numpad9', 'Digit7'],
-    fire: ['Numpad0', 'Digit8'],
-    interact: ['NumpadAdd', 'Digit9'],
-    flashlight: ['NumpadSubtract', 'Digit0'],
-    reload: ['NumpadMultiply', 'Minus'],
-    cycleWeapon: ['NumpadDivide', 'Equal'],
-    cycleSlot: ['Numpad1', 'Digit1'],
-    useItem: ['Numpad2', 'Digit2'],
-  },
+export const DEFAULT_KB_KEYBINDS: KeyboardKeybinds = {
+  forward: 'KeyW',
+  backward: 'KeyS',
+  left: 'KeyA',
+  right: 'KeyD',
+  interact: 'KeyE',
+  reload: 'KeyR',
+  flashlight: 'KeyF',
+  jump: 'Space',
+  cycleWeapon: 'KeyZ',
+  cycleSlot: 'KeyQ',
+  useItem: 'KeyC',
 };
 
-export interface PlayerControlHints {
+export interface AdaptiveControlHint {
   move: string;
-  turn: string;
-  fire: string;
+  look: string;
+  shoot: string;
+  aim: string;
   interact: string;
-  flash: string;
   reload: string;
+  flashlight: string;
+  jump: string;
   weapon: string;
-  slotUse: string;
+  slot: string;
+  useItem: string;
+  pause: string;
 }
 
-export const PLAYER_CONTROL_HINTS: PlayerControlHints[] = [
-  {
-    move: 'WASD',
-    turn: 'Q/E / Mouse',
-    fire: 'Space / LMB',
-    interact: 'F',
-    flash: 'G / RMB',
-    reload: 'R',
-    weapon: 'Z / 1-3',
-    slotUse: 'X / C',
-  },
-  {
-    move: 'Arrows',
-    turn: ', / .',
-    fire: '/ or Enter',
-    interact: ';',
-    flash: "'",
-    reload: '[',
-    weapon: ']',
-    slotUse: '\\ / RShift',
-  },
-  {
-    move: 'IJKL',
-    turn: 'U / O',
-    fire: 'M',
-    interact: 'H',
-    flash: 'Y',
-    reload: 'P',
-    weapon: 'N',
-    slotUse: 'B / T',
-  },
-  {
-    move: '4/5/6/V (Num8456)',
-    turn: '3 / 7 (Num7/9)',
-    fire: '8 (Num0)',
-    interact: '9 (Num+)',
-    flash: '0 (Num-)',
-    reload: '- (Num*)',
-    weapon: '= (Num/)',
-    slotUse: '1 / 2',
-  },
-];
+export function getControlHintsForDevice(
+  deviceType: InputDeviceType,
+  kbBinds: KeyboardKeybinds = DEFAULT_KB_KEYBINDS
+): AdaptiveControlHint {
+  if (deviceType === 'gamepad') {
+    return {
+      move: 'Left Stick',
+      look: 'Right Stick',
+      shoot: 'RT',
+      aim: 'LT',
+      interact: 'A',
+      reload: 'X',
+      flashlight: 'D-Down',
+      jump: 'B',
+      weapon: 'Y',
+      slot: 'LB / RB',
+      useItem: 'D-Up',
+      pause: 'Start',
+    };
+  }
+  const fmt = (code: string) =>
+    code.replace(/^Key/, '').replace(/^Digit/, '').replace('Space', 'Space');
+  return {
+    move: `${fmt(kbBinds.forward)}${fmt(kbBinds.left)}${fmt(kbBinds.backward)}${fmt(kbBinds.right)}`,
+    look: 'Mouse',
+    shoot: 'LMB',
+    aim: 'RMB',
+    interact: fmt(kbBinds.interact),
+    reload: fmt(kbBinds.reload),
+    flashlight: fmt(kbBinds.flashlight),
+    jump: fmt(kbBinds.jump),
+    weapon: `${fmt(kbBinds.cycleWeapon)} / 1-3`,
+    slot: fmt(kbBinds.cycleSlot),
+    useItem: fmt(kbBinds.useItem),
+    pause: 'ESC',
+  };
+}
 
 export interface GameSettings {
-  masterVolume: number; // 0..1
-  ambienceVolume: number; // 0..1
-  mouseSensitivity: number; // 0.3..2.5
-  turnSpeed: number; // 0.5..2.0
-  fov: number; // 60..100
-  brightness: number; // 0.7..1.6
+  masterVolume: number;
+  ambienceVolume: number;
+  mouseSensitivity: number;
+  controllerSensitivity: number;
+  controllerDeadzone: number;
+  fov: number;
+  brightness: number;
   invertY: boolean;
+  keybinds: KeyboardKeybinds;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
-  masterVolume: 0.7,
-  ambienceVolume: 0.65,
+  masterVolume: 0.72,
+  ambienceVolume: 0.68,
   mouseSensitivity: 1.0,
-  turnSpeed: 1.0,
+  controllerSensitivity: 1.25,
+  controllerDeadzone: 0.16,
   fov: 76,
-  brightness: 1.05,
+  brightness: 0.95,
   invertY: false,
+  keybinds: { ...DEFAULT_KB_KEYBINDS },
 };
+
+export interface JoinedDeviceSlot {
+  slotIndex: number; // 0..3
+  playerLabel: string; // P1..P4
+  color: string;
+  deviceId: string; // 'keyboard_mouse' | 'gp:<index>:<id>'
+  deviceType: InputDeviceType;
+  deviceName: string;
+  connected: boolean;
+}
 
 export interface PlayerHudSnapshot {
   id: number;
   label: string;
   color: string;
+  deviceType: InputDeviceType;
+  deviceName: string;
+  connected: boolean;
   hp: number;
   maxHp: number;
   downed: boolean;
   escaped: boolean;
+  aiming: boolean;
   flashlightOn: boolean;
-  flashlightCharge: number; // 0..400
+  flashlightCharge: number;
   weapon: WeaponId;
   magAmmo: Record<WeaponId, number>;
   reserveAmmo: number;
   reloading: boolean;
   reloadProgress: number;
-  inventory: (SupplyType | null)[]; // length 3
-  activeSlot: number; // 0..2
+  inventory: (SupplyType | null)[];
+  activeSlot: number;
   prompt: string | null;
   toast: string | null;
-  damageFlash: number; // 0..1
-  hitmarker: number; // 0..1
+  damageFlash: number;
+  hitmarker: number;
   sectorName: string;
   kills: number;
   viewport: {
@@ -319,14 +291,23 @@ export interface PlayerHudSnapshot {
   };
 }
 
+export interface DeviceNotification {
+  id: number;
+  message: string;
+  tone: 'join' | 'warn' | 'info';
+}
+
 export interface GameHudSnapshot {
   phase: GamePhase;
   playerCount: PlayerCount;
   keysDefeated: number;
   keysRequired: number;
   exitUnlocked: boolean;
+  securityUnlocked: boolean;
   elapsedSeconds: number;
   pointerLocked: boolean;
+  joinedSlots: JoinedDeviceSlot[];
+  notifications: DeviceNotification[];
   players: PlayerHudSnapshot[];
   radarInfo?: {
     playerPositions: { id: number; x: number; z: number; yaw: number; downed: boolean; color: string }[];
@@ -334,3 +315,12 @@ export interface GameHudSnapshot {
     exitPos: { x: number; z: number };
   };
 }
+
+export type MenuNavEvent =
+  | 'up'
+  | 'down'
+  | 'left'
+  | 'right'
+  | 'confirm'
+  | 'back'
+  | 'pause';

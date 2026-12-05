@@ -3,23 +3,27 @@ import {
   BatteryCharging,
   Cross,
   Flashlight,
+  Gamepad2,
+  Keyboard,
   Lock,
   LockOpen,
   Pause,
   ShieldAlert,
 } from 'lucide-react';
-import { GRID_COLS, GRID_ROWS, SHIP_MAP, CELL_SIZE } from '../game/mapData';
+import { CELL_SIZE, GRID_COLS, GRID_ROWS, SHIP_MAP } from '../game/mapData';
 import {
   GameHudSnapshot,
-  PLAYER_CONTROL_HINTS,
+  GameSettings,
   PlayerHudSnapshot,
   SUPPLY_META,
   SupplyType,
   WEAPON_SPECS,
+  getControlHintsForDevice,
 } from '../game/types';
 
 interface GameHUDProps {
   hud: GameHudSnapshot;
+  settings: GameSettings;
   onPause: () => void;
   onRequestPointerLock: () => void;
 }
@@ -41,11 +45,12 @@ function renderItemBadge(item: SupplyType | null) {
 
 const PlayerViewportHud: React.FC<{
   p: PlayerHudSnapshot;
+  settings: GameSettings;
   compact: boolean;
   showLockPrompt: boolean;
   onRequestPointerLock: () => void;
-}> = ({ p, compact, showLockPrompt, onRequestPointerLock }) => {
-  const hints = PLAYER_CONTROL_HINTS[p.id];
+}> = ({ p, settings, compact, showLockPrompt, onRequestPointerLock }) => {
+  const hints = getControlHintsForDevice(p.deviceType, settings.keybinds);
   const spec = WEAPON_SPECS[p.weapon];
   const hpPct = Math.max(0, Math.min(100, (p.hp / p.maxHp) * 100));
   const hpColor = p.hp > 50 ? '#34d399' : p.hp > 25 ? '#f59e0b' : '#ef4444';
@@ -70,7 +75,7 @@ const PlayerViewportHud: React.FC<{
         />
       )}
 
-      {/* Downed / Escaped overlay */}
+      {/* Downed / Escaped / Disconnected overlays */}
       {p.downed && (
         <div className="absolute inset-0 bg-red-950/60 flex flex-col items-center justify-center p-4 text-center">
           <ShieldAlert className="w-8 h-8 text-red-400 mb-1" />
@@ -95,33 +100,45 @@ const PlayerViewportHud: React.FC<{
         </div>
       )}
 
-      {/* Top-Left Player & Sector Badge */}
-      <div className="absolute top-2 left-2.5 flex items-center gap-2 bg-[#070b11]/82 border border-slate-700/70 px-2 py-1">
+      {/* Top-Left Player, Device Badge & Sector */}
+      <div className="absolute top-2 left-2.5 flex items-center gap-2 bg-[#070b11]/88 border border-slate-700/75 px-2 py-1">
         <span className="w-2 h-2 inline-block" style={{ backgroundColor: p.color }} />
         <span className="font-mono text-[11px] font-bold text-slate-100">{p.label}</span>
+        {p.deviceType === 'keyboard_mouse' ? (
+          <Keyboard className="w-3 h-3 text-sky-400" />
+        ) : (
+          <Gamepad2 className="w-3 h-3 text-emerald-400" />
+        )}
         <span className="font-mono text-[10px] text-slate-400 tracking-wider">{p.sectorName}</span>
+        {!p.connected && p.deviceType === 'gamepad' && (
+          <span className="font-mono text-[9px] text-amber-400 font-bold">NO PAD</span>
+        )}
       </div>
 
-      {/* 1P Pointer Lock helper */}
+      {/* Pointer Lock prompt for Keyboard+Mouse player */}
       {showLockPrompt && !p.downed && !p.escaped && (
         <button
           type="button"
           onClick={onRequestPointerLock}
-          className="pointer-events-auto absolute top-11 left-1/2 -translate-x-1/2 bg-[#0b1018]/90 border border-sky-500/50 px-3 py-1 text-[11px] font-mono text-sky-300 tracking-wider cursor-pointer hover:bg-sky-950/80"
+          className="pointer-events-auto absolute top-11 left-1/2 -translate-x-1/2 bg-[#0b1018]/92 border border-sky-500/50 px-3 py-1 text-[11px] font-mono text-sky-300 tracking-wider cursor-pointer hover:bg-sky-950/80"
         >
-          CLICK VIEWPORT FOR MOUSE AIM (OR USE Q/E)
+          CLICK VIEWPORT TO LOCK MOUSE LOOK
         </button>
       )}
 
-      {/* Center Crosshair + Hitmarker + Prompts */}
+      {/* Center Crosshair (tightens when Aiming) + Hitmarker */}
       {!p.downed && !p.escaped && (
         <div className="absolute inset-0 flex items-center justify-center">
-          <div className="relative w-5 h-5 flex items-center justify-center">
+          <div
+            className={`relative flex items-center justify-center transition-all duration-75 ${
+              p.aiming ? 'w-3 h-3' : 'w-5 h-5'
+            }`}
+          >
             <div className="w-1 h-1 bg-white/90 rounded-full" />
-            <div className="absolute top-0 w-[1px] h-1.5 bg-white/55" />
-            <div className="absolute bottom-0 w-[1px] h-1.5 bg-white/55" />
-            <div className="absolute left-0 h-[1px] w-1.5 bg-white/55" />
-            <div className="absolute right-0 h-[1px] w-1.5 bg-white/55" />
+            <div className="absolute top-0 w-[1px] h-1.5 bg-white/65" />
+            <div className="absolute bottom-0 w-[1px] h-1.5 bg-white/65" />
+            <div className="absolute left-0 h-[1px] w-1.5 bg-white/65" />
+            <div className="absolute right-0 h-[1px] w-1.5 bg-white/65" />
             {p.hitmarker > 0.01 && (
               <svg
                 width="20"
@@ -157,7 +174,7 @@ const PlayerViewportHud: React.FC<{
           </div>
         )}
         {p.prompt && (
-          <div className="bg-[#080c12]/90 border border-slate-600/80 px-2.5 py-1 text-[11px] font-mono text-slate-100 tracking-wider text-center">
+          <div className="bg-[#080c12]/92 border border-slate-600/80 px-2.5 py-1 text-[11px] font-mono text-slate-100 tracking-wider text-center">
             {p.prompt}
           </div>
         )}
@@ -170,7 +187,7 @@ const PlayerViewportHud: React.FC<{
 
       {/* Bottom-Left: HP & Flashlight Charge */}
       <div
-        className={`absolute bottom-2 left-2 bg-[#070b11]/86 border border-slate-700/75 ${
+        className={`absolute bottom-2 left-2 bg-[#070b11]/88 border border-slate-700/75 ${
           compact ? 'p-1.5 w-36' : 'p-2.5 w-48'
         }`}
       >
@@ -215,13 +232,12 @@ const PlayerViewportHud: React.FC<{
         </div>
       </div>
 
-      {/* Bottom-Right: Weapon, Ammo & 3-Slot Inventory */}
+      {/* Bottom-Right: Weapon, Ammo, 3-Slot Inventory & Adaptive Control Hint */}
       <div
-        className={`absolute bottom-2 right-2 bg-[#070b11]/86 border border-slate-700/75 flex flex-col gap-1.5 ${
+        className={`absolute bottom-2 right-2 bg-[#070b11]/88 border border-slate-700/75 flex flex-col gap-1.5 ${
           compact ? 'p-1.5' : 'p-2'
         }`}
       >
-        {/* Weapon + Ammo */}
         <div className="flex items-baseline justify-between gap-3 font-mono">
           <span className="text-[11px] font-bold text-slate-200 tracking-wider">
             {spec.name}{' '}
@@ -233,7 +249,6 @@ const PlayerViewportHud: React.FC<{
           </span>
         </div>
 
-        {/* 3-Slot Inventory */}
         <div className="grid grid-cols-3 gap-1">
           {p.inventory.map((slotItem, idx) => {
             const isActive = idx === p.activeSlot;
@@ -252,11 +267,11 @@ const PlayerViewportHud: React.FC<{
           })}
         </div>
 
-        {!compact && hints && (
-          <div className="text-[9px] font-mono text-slate-400 tracking-wider text-right">
-            WPN [{hints.weapon}] · SLOT [{hints.slotUse}]
-          </div>
-        )}
+        <div className="text-[9px] font-mono text-slate-400 tracking-wider text-right">
+          {compact
+            ? `${hints.shoot} SHOOT · ${hints.interact} ACT · ${hints.flashlight} LIGHT`
+            : `${hints.shoot} SHOOT · ${hints.aim} AIM · ${hints.reload} RLD · ${hints.weapon} WPN · ${hints.slot}/${hints.useItem} ITEM · ${hints.flashlight} LIGHT`}
+        </div>
       </div>
     </div>
   );
@@ -264,6 +279,7 @@ const PlayerViewportHud: React.FC<{
 
 export const GameHUD: React.FC<GameHUDProps> = ({
   hud,
+  settings,
   onPause,
   onRequestPointerLock,
 }) => {
@@ -276,8 +292,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         <PlayerViewportHud
           key={p.id}
           p={p}
+          settings={settings}
           compact={hud.playerCount >= 3}
-          showLockPrompt={hud.playerCount === 1 && !hud.pointerLocked}
+          showLockPrompt={p.deviceType === 'keyboard_mouse' && !hud.pointerLocked}
           onRequestPointerLock={onRequestPointerLock}
         />
       ))}
@@ -289,30 +306,38 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           style={{ left: '50%', top: '50%', width: '50%', height: '50%' }}
         >
           <div className="text-[11px] font-mono tracking-[0.2em] text-sky-400 mb-2">
-            JUPITER 2011 // DECK TELEMETRY
+            JUPITER 2011 // MAZE TELEMETRY
           </div>
           <div className="relative aspect-square h-[72%] max-w-[260px] bg-[#0a0f17] border border-slate-700">
             <svg viewBox={`0 0 ${GRID_COLS} ${GRID_ROWS}`} className="w-full h-full">
               {SHIP_MAP.map((rowStr, r) =>
                 rowStr.split('').map((ch, c) =>
-                  ch === '#' || ch === 'G' ? (
+                  ch === '#' || ch === 'G' || ch === 'S' ? (
                     <rect
                       key={`${r}-${c}`}
                       x={c}
                       y={r}
                       width={1}
                       height={1}
-                      fill={ch === 'G' ? '#1d4ed8' : '#1e293b'}
+                      fill={
+                        ch === 'G'
+                          ? '#1d4ed8'
+                          : ch === 'S'
+                            ? hud.securityUnlocked
+                              ? '#10b981'
+                              : '#f59e0b'
+                            : '#1e293b'
+                      }
                     />
                   ) : null
                 )
               )}
-              {/* Exit Pad */}
+              {/* Exit Pad (NE corner rows 1..2, cols 27..28) */}
               <rect
-                x={17.5}
-                y={0.8}
-                width={3}
-                height={1.6}
+                x={27}
+                y={1}
+                width={2}
+                height={2}
                 fill={hud.exitUnlocked ? '#10b981' : '#7f1d1d'}
               />
               {/* Keys */}
@@ -324,7 +349,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     key={idx}
                     cx={gx}
                     cy={gz}
-                    r={0.38}
+                    r={0.42}
                     fill={k.chasing ? '#ef4444' : '#e2e8f0'}
                   />
                 );
@@ -338,7 +363,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     key={pl.id}
                     cx={gx}
                     cy={gz}
-                    r={0.5}
+                    r={0.55}
                     fill={pl.downed ? '#991b1b' : pl.color}
                     stroke="#ffffff"
                     strokeWidth={0.15}
@@ -348,7 +373,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </svg>
           </div>
           <div className="mt-2 text-[10px] font-mono text-slate-400 tracking-wider">
-            ESC: PAUSE · WHITE/RED DOTS: KEYS · NE GREEN: AIRLOCK
+            WHITE/RED: KEYS · AMBER: ARMORY · NE GREEN: AIRLOCK
           </div>
         </div>
       )}
@@ -388,7 +413,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           type="button"
           onClick={onPause}
           className="flex items-center gap-1 text-slate-300 hover:text-white cursor-pointer"
-          title="Pause (ESC)"
+          title="Pause (ESC / Start)"
         >
           <Pause className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">ESC</span>

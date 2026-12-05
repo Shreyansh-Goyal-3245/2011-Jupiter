@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { soundEngine } from './audio';
+import { AudioListenerPose, SpatialKeyPose, soundEngine } from './audio';
+import { DynamicInputManager, PLAYER_SLOT_COLORS, PlayerInputFrame } from './inputManager';
 import {
   CELL_SIZE,
   KEY_SPAWN_CELLS,
@@ -10,7 +11,9 @@ import {
   getSectorName,
   hasLineOfSight,
   isExitZone,
+  isWallCell,
   resolveCircleGridCollision,
+  worldToCell,
 } from './mapData';
 import {
   KeyEnemyRig,
@@ -22,17 +25,17 @@ import {
 } from './models';
 import { ProceduralTextureSet, createProceduralTextures } from './textures';
 import {
-  DEFAULT_PLAYER_CONTROLS,
   DEFAULT_SETTINGS,
   FLASHLIGHT_DRAIN_PER_SEC,
   GameHudSnapshot,
   GamePhase,
   GameSettings,
   INITIAL_FLASHLIGHT_CHARGE,
+  InputDeviceType,
   KEY_MAX_HP,
   MAX_FLASHLIGHT_CHARGE,
   MAX_PLAYER_HP,
-  PLAYER_CONTROL_HINTS,
+  MenuNavEvent,
   PlayerCount,
   PlayerHudSnapshot,
   REQUIRED_KEYS_BY_PLAYERS,
@@ -42,14 +45,10 @@ import {
   WEAPON_ORDER,
   WEAPON_SPECS,
   WeaponId,
+  getControlHintsForDevice,
 } from './types';
 import { SpaceshipWorld, buildSpaceshipWorld } from './worldBuilder';
 
-const PLAYER_COLORS = ['#38bdf8', '#f59e0b', '#34d399', '#f472b6'];
-
-// Pre-allocated scratch math helpers (zero per-frame GC)
-const _vec3A = new THREE.Vector3();
-const _vec3B = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _origin = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
@@ -67,12 +66,16 @@ interface PlayerEntity {
   label: string;
   color: string;
   x: number;
+  y: number;
   z: number;
+  vy: number;
+  grounded: boolean;
   yaw: number;
   pitch: number;
   hp: number;
   downed: boolean;
   escaped: boolean;
+  aiming: boolean;
   flashlightOn: boolean;
   flashlightCharge: number;
   weapon: WeaponId;
@@ -91,6 +94,7 @@ interface PlayerEntity {
   recoilOffset: number;
   muzzleFlashTimer: number;
   bobPhase: number;
+  footstepAccum: number;
   kills: number;
   camera: THREE.PerspectiveCamera;
   flashlight: THREE.SpotLight;
@@ -99,7 +103,6 @@ interface PlayerEntity {
   viewmodelRoot: THREE.Group;
   viewmodels: Record<WeaponId, WeaponViewmodelRig>;
   avatar: PlayerAvatarRig;
-  prevGamepadButtons: boolean[];
 }
 
 interface KeyEnemyEntity {
@@ -119,6 +122,7 @@ interface KeyEnemyEntity {
   attackCooldown: number;
   windupTimer: number;
   alertCooldown: number;
+  stuckTimer: number;
   bobPhase: number;
 }
 
@@ -130,31 +134,31 @@ export class JupiterGameEngine {
   private textures: ProceduralTextureSet;
   private world: SpaceshipWorld;
   private menuCamera: THREE.PerspectiveCamera;
+  private inputManager: DynamicInputManager;
 
   private phase: GamePhase = 'menu';
   private playerCount: PlayerCount = 1;
-  private settings: GameSettings = { ...DEFAULT_SETTINGS };
+  private settings: GameSettings = {
+    ...DEFAULT_SETTINGS,
+    keybinds: { ...DEFAULT_SETTINGS.keybinds },
+  };
   private keysDefeated = 0;
   private keysRequired = 3;
   private exitUnlocked = false;
+  private securityUnlocked = false;
   private elapsedSeconds = 0;
-  private pointerLocked = false;
 
   private players: PlayerEntity[] = [];
   private keys: KeyEnemyEntity[] = [];
   private nextKeyId = 1;
   private particles: ParticleBurst[] = [];
 
-  private heldKeys = new Set<string>();
-  private justPressedKeys = new Set<string>();
-  private mouseFireHeld = false;
-  private mouseFireJustPressed = false;
-
   private frameId = 0;
   private lastTime = 0;
   private hudEmitTimer = 0;
   private onHudUpdate: (snapshot: GameHudSnapshot) => void;
   private disposed = false;
+  private unsubInputChange: (() => void) | null = null;
 
   private sharedParticleMat = new THREE.PointsMaterial({
     color: 0xffffff,
@@ -189,73 +193,111 @@ export class JupiterGameEngine {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.setSize(
+      container.clientWidth || window.innerWidth,
+      container.clientHeight || window.innerHeight
+    );
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
-    // 3. Scene, RoomEnvironment & Horror Fog
+    // 3. Dynamic Input Manager
+    this.inputManager = new DynamicInputManager();
+    this.inputManager.attachCanvas(this.renderer.domElement);
+    this.inputManager.setSettings(this.settings);
+    this.unsubInputChange = this.inputManager.onChange(() => {
+      this.handleInputDeviceChange();
+    });
+
+    // 4. Scene, RoomEnvironment & Deep Survival-Horror Fog
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x04060a);
-    this.scene.fog = new THREE.FogExp2(0x04060a, 0.058);
+    this.scene.background = new THREE.Color(0x020306);
+    this.scene.fog = new THREE.FogExp2(0x020306, 0.088);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    // 4. Textures & Spaceship World
+    // 5. Textures & 32x32 Maze Spaceship World
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createProceduralTextures(maxAniso);
     this.world = buildSpaceshipWorld(this.textures, this.isSoftwareGl);
     this.scene.add(this.world.root);
 
-    // 5. Menu Atmospheric Camera
+    // 6. Menu Atmospheric Camera overlooking Bridge & Jupiter viewport
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    this.menuCamera = new THREE.PerspectiveCamera(68, w / h, 0.1, 180);
-    const bridgePos = cellToWorld(3.5, 2.5);
+    this.menuCamera = new THREE.PerspectiveCamera(68, w / Math.max(1, h), 0.1, 190);
+    const bridgePos = cellToWorld(4.5, 2.5);
     this.menuCamera.position.set(bridgePos.x, 1.7, bridgePos.z);
 
-    // Spawn 2 atmospheric Keys for the live menu background
-    this.spawnKeyAt(cellToWorld(11, 7));
-    this.spawnKeyAt(cellToWorld(3.5, 5));
+    // Menu decorative Keys
+    this.spawnKeyAt(cellToWorld(10, 3));
+    this.spawnKeyAt(cellToWorld(4, 5));
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.menuCamera);
     }
 
-    this.bindEvents();
+    window.addEventListener('resize', this.handleResize);
+    this.renderer.domElement.addEventListener('mousedown', this.handleCanvasClick);
+
     this.lastTime = performance.now();
     this.emitHud();
     this.scheduleNextFrame();
   }
 
-  private bindEvents(): void {
-    window.addEventListener('resize', this.handleResize);
-    window.addEventListener('keydown', this.handleKeyDown);
-    window.addEventListener('keyup', this.handleKeyUp);
-    window.addEventListener('blur', this.handleBlur);
-    document.addEventListener('pointerlockchange', this.handlePointerLockChange);
-    document.addEventListener('mousemove', this.handleMouseMove);
-    this.renderer.domElement.addEventListener('mousedown', this.handleMouseDown);
-    window.addEventListener('mouseup', this.handleMouseUp);
-    this.renderer.domElement.addEventListener('contextmenu', this.handleContextMenu);
-    window.addEventListener('wheel', this.handleWheel, { passive: true });
+  public getInputManager(): DynamicInputManager {
+    return this.inputManager;
   }
 
-  private unbindEvents(): void {
-    window.removeEventListener('resize', this.handleResize);
-    window.removeEventListener('keydown', this.handleKeyDown);
-    window.removeEventListener('keyup', this.handleKeyUp);
-    window.removeEventListener('blur', this.handleBlur);
-    document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
-    document.removeEventListener('mousemove', this.handleMouseMove);
-    this.renderer.domElement.removeEventListener('mousedown', this.handleMouseDown);
-    window.removeEventListener('mouseup', this.handleMouseUp);
-    this.renderer.domElement.removeEventListener('contextmenu', this.handleContextMenu);
-    window.removeEventListener('wheel', this.handleWheel);
+  public onMenuNav(cb: (ev: MenuNavEvent) => void): () => void {
+    return this.inputManager.onMenuNav(cb);
   }
+
+  public removePlayerSlot(slotIndex: number): void {
+    this.inputManager.removeSlot(slotIndex);
+    this.emitHud();
+  }
+
+  public resetPlayerSlots(): void {
+    this.inputManager.resetAllSlots();
+    this.emitHud();
+  }
+
+  private handleInputDeviceChange(): void {
+    if (this.phase === 'playing') {
+      // Dynamic mid-game drop-in when a new device joins (up to 4 players)
+      const slotCount = this.inputManager.getSlotCount();
+      if (slotCount > this.players.length && this.players.length < 4) {
+        while (this.players.length < Math.min(4, slotCount)) {
+          const newIdx = this.players.length;
+          this.spawnSinglePlayer(newIdx, true);
+        }
+        this.playerCount = this.players.length as PlayerCount;
+        const nextReq = REQUIRED_KEYS_BY_PLAYERS[this.playerCount];
+        if (nextReq > this.keysRequired) {
+          this.keysRequired = nextReq;
+          this.topUpActiveKeys();
+        }
+      }
+    }
+    this.emitHud();
+  }
+
+  private handleCanvasClick = (): void => {
+    soundEngine.unlock();
+    if (this.phase === 'playing') {
+      const hasKbPlayer = this.inputManager
+        .getJoinedSlots()
+        .some((s) => s.deviceType === 'keyboard_mouse');
+      if (hasKbPlayer && !this.inputManager.isPointerLocked()) {
+        this.inputManager.requestPointerLock();
+      }
+    }
+  };
 
   private handleResize = (): void => {
     const w = this.container.clientWidth || window.innerWidth;
@@ -265,116 +307,21 @@ export class JupiterGameEngine {
     this.menuCamera.updateProjectionMatrix();
   };
 
-  private handleKeyDown = (e: KeyboardEvent): void => {
-    if (!this.heldKeys.has(e.code)) {
-      this.justPressedKeys.add(e.code);
-    }
-    this.heldKeys.add(e.code);
-
-    if (this.phase === 'playing') {
-      if (
-        e.code === 'Space' ||
-        e.code === 'ArrowUp' ||
-        e.code === 'ArrowDown' ||
-        e.code === 'ArrowLeft' ||
-        e.code === 'ArrowRight'
-      ) {
-        e.preventDefault();
-      }
-      // In 1P mode, allow 1/2/3 direct weapon switching
-      if (this.playerCount === 1 && this.players[0]) {
-        if (e.code === 'Digit1') this.switchWeapon(this.players[0], 'pistol');
-        if (e.code === 'Digit2') this.switchWeapon(this.players[0], 'rifle');
-        if (e.code === 'Digit3') this.switchWeapon(this.players[0], 'smg');
-      }
-    }
-  };
-
-  private handleKeyUp = (e: KeyboardEvent): void => {
-    this.heldKeys.delete(e.code);
-  };
-
-  private handleBlur = (): void => {
-    this.heldKeys.clear();
-    this.justPressedKeys.clear();
-    this.mouseFireHeld = false;
-    this.mouseFireJustPressed = false;
-  };
-
-  private handlePointerLockChange = (): void => {
-    this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
-    this.emitHud();
-  };
-
-  private handleMouseMove = (e: MouseEvent): void => {
-    if (this.phase !== 'playing' || !this.pointerLocked || this.playerCount !== 1) return;
-    const p1 = this.players[0];
-    if (!p1 || p1.downed || p1.escaped) return;
-    const sens = 0.0022 * this.settings.mouseSensitivity;
-    p1.yaw -= e.movementX * sens;
-    const ySign = this.settings.invertY ? 1 : -1;
-    p1.pitch = THREE.MathUtils.clamp(p1.pitch + e.movementY * sens * ySign, -1.12, 1.12);
-  };
-
-  private handleMouseDown = (e: MouseEvent): void => {
-    soundEngine.unlock();
-    if (this.phase !== 'playing') return;
-
-    if (this.playerCount === 1 && !this.pointerLocked) {
-      this.requestPointerLock();
-    }
-
-    if (this.playerCount === 1 && this.players[0]) {
-      if (e.button === 0) {
-        if (!this.mouseFireHeld) this.mouseFireJustPressed = true;
-        this.mouseFireHeld = true;
-      } else if (e.button === 2) {
-        this.toggleFlashlight(this.players[0]);
-      }
-    }
-  };
-
-  private handleMouseUp = (e: MouseEvent): void => {
-    if (e.button === 0) {
-      this.mouseFireHeld = false;
-    }
-  };
-
-  private handleContextMenu = (e: MouseEvent): void => {
-    if (this.phase === 'playing') e.preventDefault();
-  };
-
-  private handleWheel = (e: WheelEvent): void => {
-    if (this.phase !== 'playing' || this.playerCount !== 1 || !this.players[0]) return;
-    if (Math.abs(e.deltaY) < 4) return;
-    this.cycleWeapon(this.players[0], e.deltaY > 0 ? 1 : -1);
-  };
-
   public requestPointerLock(): void {
-    if (this.playerCount !== 1) return;
-    try {
-      this.renderer.domElement.requestPointerLock();
-    } catch {
-      // Ignore browser blocks in automated environments
-    }
+    this.inputManager.requestPointerLock();
   }
 
   public releasePointerLock(): void {
-    if (document.pointerLockElement) {
-      try {
-        document.exitPointerLock();
-      } catch {
-        // ignore
-      }
-    }
+    this.inputManager.releasePointerLock();
   }
 
   public updateSettings(next: GameSettings): void {
-    this.settings = { ...next };
+    this.settings = { ...next, keybinds: { ...next.keybinds } };
+    this.inputManager.setSettings(this.settings);
     this.renderer.toneMappingExposure = next.brightness;
     soundEngine.setVolumes(next.masterVolume, next.ambienceVolume);
     for (const p of this.players) {
-      p.camera.fov = next.fov;
+      p.camera.fov = p.aiming ? Math.max(48, next.fov - 12) : next.fov;
       p.camera.updateProjectionMatrix();
     }
     this.emitHud();
@@ -383,27 +330,29 @@ export class JupiterGameEngine {
   public setPhase(phase: GamePhase): void {
     this.phase = phase;
     if (phase !== 'playing') {
-      this.heldKeys.clear();
-      this.mouseFireHeld = false;
       this.releasePointerLock();
+      soundEngine.silenceAllKeyVoices();
     }
     this.emitHud();
   }
 
-  public startNewGame(playerCount: PlayerCount): void {
+  public startNewGame(requestedPlayerCount: PlayerCount): void {
     soundEngine.unlock();
-    this.playerCount = playerCount;
+    soundEngine.silenceAllKeyVoices();
+    this.inputManager.ensureAtLeastOneKeyboardPlayer();
+
+    const joinedCount = Math.min(4, Math.max(1, this.inputManager.getSlotCount()));
+    const count = Math.min(4, Math.max(requestedPlayerCount, joinedCount)) as PlayerCount;
+
+    this.playerCount = count;
     this.keysDefeated = 0;
-    this.keysRequired = REQUIRED_KEYS_BY_PLAYERS[playerCount];
+    this.keysRequired = REQUIRED_KEYS_BY_PLAYERS[count];
     this.exitUnlocked = false;
-    this.elapsedSeconds = 0;
-    this.heldKeys.clear();
-    this.justPressedKeys.clear();
-    this.mouseFireHeld = false;
+    this.securityUnlocked = false;
 
     this.clearDynamicEntities();
     this.resetWorldObjects();
-    this.createPlayers(playerCount);
+    this.createPlayers(count);
     this.spawnInitialKeys();
 
     this.phase = 'playing';
@@ -411,10 +360,11 @@ export class JupiterGameEngine {
   }
 
   public returnToMenu(): void {
+    soundEngine.silenceAllKeyVoices();
     this.clearDynamicEntities();
     this.resetWorldObjects();
-    this.spawnKeyAt(cellToWorld(11, 7));
-    this.spawnKeyAt(cellToWorld(3.5, 5));
+    this.spawnKeyAt(cellToWorld(10, 3));
+    this.spawnKeyAt(cellToWorld(4, 5));
     this.phase = 'menu';
     this.releasePointerLock();
     this.emitHud();
@@ -444,118 +394,140 @@ export class JupiterGameEngine {
 
   private resetWorldObjects(): void {
     this.world.setExitUnlocked(false);
-    for (const d of this.world.drawers) {
-      d.opened = false;
-      d.openProgress = 0;
-      d.rig.drawerGroup.position.z = 0.02;
-      d.rig.ledMat.color.setHex(0xf59e0b);
-      d.rig.ledMat.emissive.setHex(0xf59e0b);
-      d.lootTaken = d.loot === null;
-      if (d.lootMesh) d.lootMesh.visible = false;
-    }
-    for (const ws of this.world.worldSupplies) {
-      ws.collected = false;
-      ws.mesh.visible = true;
-    }
+    this.world.setSecurityUnlocked(false);
+    this.world.resetLoot();
   }
 
   private createPlayers(count: PlayerCount): void {
     for (let i = 0; i < count; i++) {
-      const sp = PLAYER_SPAWNS[i];
-      const worldPos = cellToWorld(sp.col, sp.row);
-
-      const camera = new THREE.PerspectiveCamera(this.settings.fov, 1, 0.08, 130);
-      camera.position.set(worldPos.x, 1.62, worldPos.z);
-      this.scene.add(camera);
-
-      // Viewmodels attached to camera
-      const viewmodelRoot = new THREE.Group();
-      viewmodelRoot.position.set(0.22, -0.2, -0.32);
-      const viewmodels: Record<WeaponId, WeaponViewmodelRig> = {
-        pistol: createWeaponViewmodel('pistol'),
-        rifle: createWeaponViewmodel('rifle'),
-        smg: createWeaponViewmodel('smg'),
-      };
-      WEAPON_ORDER.forEach((wid) => {
-        viewmodels[wid].group.visible = wid === 'pistol';
-        viewmodelRoot.add(viewmodels[wid].group);
-      });
-      camera.add(viewmodelRoot);
-
-      // Flashlight SpotLight (walls block light via shadows + raycast bounce)
-      const flashlight = new THREE.SpotLight(0xfff4e0, 18.0, 26, Math.PI / 5.4, 0.48, 1.45);
-      flashlight.castShadow = !this.isSoftwareGl;
-      flashlight.shadow.mapSize.width = 512;
-      flashlight.shadow.mapSize.height = 512;
-      flashlight.shadow.camera.near = 0.25;
-      flashlight.shadow.camera.far = 26;
-      flashlight.shadow.bias = -0.0005;
-
-      const flashlightTarget = new THREE.Object3D();
-      this.scene.add(flashlight);
-      this.scene.add(flashlightTarget);
-      flashlight.target = flashlightTarget;
-
-      // Subtle bounce light at surface hit point so flashlight feel is rich on all hardware
-      const bounceLight = new THREE.PointLight(0xfff1d6, 2.2, 8.5, 2.0);
-      this.scene.add(bounceLight);
-
-      // Teammate 3D survivor avatar
-      const avatar = createPlayerAvatar(PLAYER_COLORS[i], this.textures.contactShadow);
-      avatar.group.position.set(worldPos.x, 0, worldPos.z);
-      this.scene.add(avatar.group);
-
-      this.players.push({
-        id: i,
-        label: `P${i + 1}`,
-        color: PLAYER_COLORS[i],
-        x: worldPos.x,
-        z: worldPos.z,
-        yaw: sp.yaw,
-        pitch: 0,
-        hp: MAX_PLAYER_HP,
-        downed: false,
-        escaped: false,
-        flashlightOn: true,
-        flashlightCharge: INITIAL_FLASHLIGHT_CHARGE,
-        weapon: 'pistol',
-        magAmmo: {
-          pistol: WEAPON_SPECS.pistol.magSize,
-          rifle: WEAPON_SPECS.rifle.magSize,
-          smg: WEAPON_SPECS.smg.magSize,
-        },
-        reserveAmmo: 48,
-        fireCooldown: 0,
-        reloading: false,
-        reloadTimer: 0,
-        inventory: [null, null, null],
-        activeSlot: 0,
-        prompt: null,
-        toast: null,
-        toastTimer: 0,
-        damageFlash: 0,
-        hitmarker: 0,
-        recoilOffset: 0,
-        muzzleFlashTimer: 0,
-        bobPhase: i * 1.1,
-        kills: 0,
-        camera,
-        flashlight,
-        flashlightTarget,
-        bounceLight,
-        viewmodelRoot,
-        viewmodels,
-        avatar,
-        prevGamepadButtons: [],
-      });
+      this.spawnSinglePlayer(i, false);
     }
   }
 
+  private spawnSinglePlayer(slotIdx: number, midGameDropIn: boolean): void {
+    const sp = PLAYER_SPAWNS[slotIdx % PLAYER_SPAWNS.length];
+    let spawnWorld = cellToWorld(sp.col, sp.row);
+
+    if (midGameDropIn && this.players[0] && !this.players[0].downed && !this.players[0].escaped) {
+      // Spawn close to P1 if safe
+      const p1 = this.players[0];
+      const safe = resolveCircleGridCollision(
+        p1.x + 0.9,
+        p1.z + 0.9,
+        0.42,
+        this.exitUnlocked,
+        this.securityUnlocked
+      );
+      spawnWorld = safe;
+    }
+
+    const color = PLAYER_SLOT_COLORS[slotIdx % PLAYER_SLOT_COLORS.length];
+    const camera = new THREE.PerspectiveCamera(this.settings.fov, 1, 0.08, 140);
+    camera.position.set(spawnWorld.x, 1.62, spawnWorld.z);
+    this.scene.add(camera);
+
+    const viewmodelRoot = new THREE.Group();
+    viewmodelRoot.position.set(0.22, -0.2, -0.32);
+    const viewmodels: Record<WeaponId, WeaponViewmodelRig> = {
+      pistol: createWeaponViewmodel('pistol'),
+      rifle: createWeaponViewmodel('rifle'),
+      smg: createWeaponViewmodel('smg'),
+    };
+    WEAPON_ORDER.forEach((wid) => {
+      viewmodels[wid].group.visible = wid === 'pistol';
+      viewmodelRoot.add(viewmodels[wid].group);
+    });
+    camera.add(viewmodelRoot);
+
+    const flashlight = new THREE.SpotLight(0xfff4e0, 22.0, 27, Math.PI / 5.4, 0.5, 1.4);
+    flashlight.castShadow = !this.isSoftwareGl;
+    flashlight.shadow.mapSize.width = 512;
+    flashlight.shadow.mapSize.height = 512;
+    flashlight.shadow.camera.near = 0.25;
+    flashlight.shadow.camera.far = 27;
+    flashlight.shadow.bias = -0.0005;
+
+    const flashlightTarget = new THREE.Object3D();
+    this.scene.add(flashlight);
+    this.scene.add(flashlightTarget);
+    flashlight.target = flashlightTarget;
+
+    const bounceLight = new THREE.PointLight(0xfff1d6, 2.4, 8.5, 2.0);
+    this.scene.add(bounceLight);
+
+    const avatar = createPlayerAvatar(color, this.textures.contactShadow);
+    avatar.group.position.set(spawnWorld.x, 0, spawnWorld.z);
+    this.scene.add(avatar.group);
+
+    this.players.push({
+      id: slotIdx,
+      label: `P${slotIdx + 1}`,
+      color,
+      x: spawnWorld.x,
+      y: 0,
+      z: spawnWorld.z,
+      vy: 0,
+      grounded: true,
+      yaw: sp.yaw,
+      pitch: 0,
+      hp: MAX_PLAYER_HP,
+      downed: false,
+      escaped: false,
+      aiming: false,
+      flashlightOn: true,
+      flashlightCharge: INITIAL_FLASHLIGHT_CHARGE,
+      weapon: 'pistol',
+      magAmmo: {
+        pistol: WEAPON_SPECS.pistol.magSize,
+        rifle: WEAPON_SPECS.rifle.magSize,
+        smg: WEAPON_SPECS.smg.magSize,
+      },
+      reserveAmmo: 48,
+      fireCooldown: 0,
+      reloading: false,
+      reloadTimer: 0,
+      inventory: [null, null, null],
+      activeSlot: 0,
+      prompt: null,
+      toast: midGameDropIn ? `P${slotIdx + 1} JOINED CREW!` : null,
+      toastTimer: midGameDropIn ? 2.6 : 0,
+      damageFlash: 0,
+      hitmarker: 0,
+      recoilOffset: 0,
+      muzzleFlashTimer: 0,
+      bobPhase: slotIdx * 1.1,
+      footstepAccum: 0,
+      kills: 0,
+      camera,
+      flashlight,
+      flashlightTarget,
+      bounceLight,
+      viewmodelRoot,
+      viewmodels,
+      avatar,
+    });
+  }
+
   private spawnInitialKeys(): void {
-    const initialCount = Math.min(KEY_SPAWN_CELLS.length, this.keysRequired + 2);
+    const initialCount = Math.min(KEY_SPAWN_CELLS.length, this.keysRequired + 3);
     for (let i = 0; i < initialCount; i++) {
       const cell = KEY_SPAWN_CELLS[i];
       this.spawnKeyAt(cellToWorld(cell.col, cell.row));
+    }
+  }
+
+  private topUpActiveKeys(): void {
+    const targetActive = this.exitUnlocked
+      ? 4
+      : Math.min(10, Math.max(3, this.keysRequired - this.keysDefeated + 3));
+    while (this.keys.length < targetActive) {
+      const distant = KEY_SPAWN_CELLS.filter((cell) => {
+        const w = cellToWorld(cell.col, cell.row);
+        return this.players.every((pl) => Math.hypot(w.x - pl.x, w.z - pl.z) > 15);
+      });
+      const pool = distant.length > 0 ? distant : KEY_SPAWN_CELLS;
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      this.spawnKeyAt(cellToWorld(pick.col, pick.row));
     }
   }
 
@@ -582,6 +554,7 @@ export class JupiterGameEngine {
       attackCooldown: 0,
       windupTimer: 0,
       alertCooldown: 0,
+      stuckTimer: 0,
       bobPhase: Math.random() * Math.PI * 2,
     });
   }
@@ -604,24 +577,6 @@ export class JupiterGameEngine {
     const mesh = new THREE.Points(geo, mat);
     this.scene.add(mesh);
     this.particles.push({ mesh, velocities: vel, life: 0.42, maxLife: 0.42 });
-  }
-
-  private isActionHeld(playerId: number, action: keyof typeof DEFAULT_PLAYER_CONTROLS[0]): boolean {
-    const codes = DEFAULT_PLAYER_CONTROLS[playerId]?.[action];
-    if (!codes) return false;
-    for (let i = 0; i < codes.length; i++) {
-      if (this.heldKeys.has(codes[i])) return true;
-    }
-    return false;
-  }
-
-  private isActionJustPressed(playerId: number, action: keyof typeof DEFAULT_PLAYER_CONTROLS[0]): boolean {
-    const codes = DEFAULT_PLAYER_CONTROLS[playerId]?.[action];
-    if (!codes) return false;
-    for (let i = 0; i < codes.length; i++) {
-      if (this.justPressedKeys.has(codes[i])) return true;
-    }
-    return false;
   }
 
   private switchWeapon(p: PlayerEntity, next: WeaponId): void {
@@ -654,7 +609,7 @@ export class JupiterGameEngine {
 
   private showToast(p: PlayerEntity, message: string): void {
     p.toast = message;
-    p.toastTimer = 2.1;
+    p.toastTimer = 2.2;
   }
 
   private startReload(p: PlayerEntity): void {
@@ -683,15 +638,16 @@ export class JupiterGameEngine {
 
     p.magAmmo[p.weapon] -= 1;
     p.fireCooldown = spec.fireInterval;
-    p.recoilOffset = Math.min(0.18, p.recoilOffset + spec.recoil);
+    p.recoilOffset = Math.min(0.18, p.recoilOffset + (p.aiming ? spec.recoil * 0.65 : spec.recoil));
     p.muzzleFlashTimer = 0.045;
     soundEngine.playGunshot(p.weapon);
 
-    // Raycast from camera center with slight spread
+    const activeSpread = p.aiming ? spec.aimSpread : spec.spread;
+
     _origin.copy(p.camera.position);
     _euler.set(
-      p.pitch + (Math.random() - 0.5) * spec.spread,
-      p.yaw + (Math.random() - 0.5) * spec.spread,
+      p.pitch + (Math.random() - 0.5) * activeSpread,
+      p.yaw + (Math.random() - 0.5) * activeSpread,
       0,
       'YXZ'
     );
@@ -718,26 +674,34 @@ export class JupiterGameEngine {
       this.spawnBurst(wp.x, wp.y, wp.z, 0xfbbf24, 6);
     }
 
-    // Alert nearby Keys to gunfire
+    // Gunfire alerts nearby Keys (with LoS or close proximity echo)
     for (const k of this.keys) {
       const d = Math.hypot(k.x - p.x, k.z - p.z);
-      if (d < 16 && hasLineOfSight(k.x, k.z, p.x, p.z, this.exitUnlocked)) {
+      if (
+        d < 10 ||
+        (d < 21 && hasLineOfSight(k.x, k.z, p.x, p.z, this.exitUnlocked, this.securityUnlocked))
+      ) {
         k.state = 'chase';
         k.targetPlayerId = p.id;
-        k.memoryTimer = 5.5;
+        k.memoryTimer = 7.0;
       }
     }
   }
 
-  private damageKey(key: KeyEnemyEntity, damage: number, shooter: PlayerEntity, hitPoint: THREE.Vector3): void {
+  private damageKey(
+    key: KeyEnemyEntity,
+    damage: number,
+    shooter: PlayerEntity,
+    hitPoint: THREE.Vector3
+  ): void {
     key.hp -= damage;
     key.hitFlashTimer = 0.14;
-    // Freeze briefly and slow down upon hit, then recover
+    // Brief freeze + temporary slow upon hit, then resumes chase
     key.freezeTimer = 0.28;
     key.slowTimer = 1.65;
     key.state = 'chase';
     key.targetPlayerId = shooter.id;
-    key.memoryTimer = 6.5;
+    key.memoryTimer = 7.5;
 
     shooter.hitmarker = 0.22;
     const killed = key.hp <= 0;
@@ -761,20 +725,7 @@ export class JupiterGameEngine {
         this.showToast(shooter, `KEY DEFEATED (${this.keysDefeated}/${this.keysRequired})`);
       }
 
-      // Ensure enough Keys remain in ship to reach required count + maintain horror tension
-      const targetActive = this.exitUnlocked
-        ? 3
-        : Math.min(8, Math.max(2, this.keysRequired - this.keysDefeated + 2));
-      while (this.keys.length < targetActive) {
-        const distant = KEY_SPAWN_CELLS.filter((cell) => {
-          const w = cellToWorld(cell.col, cell.row);
-          return this.players.every((pl) => Math.hypot(w.x - pl.x, w.z - pl.z) > 15);
-        });
-        const pick = (distant.length > 0 ? distant : KEY_SPAWN_CELLS)[
-          Math.floor(Math.random() * (distant.length > 0 ? distant.length : KEY_SPAWN_CELLS.length))
-        ];
-        this.spawnKeyAt(cellToWorld(pick.col, pick.row));
-      }
+      this.topUpActiveKeys();
     }
   }
 
@@ -788,7 +739,6 @@ export class JupiterGameEngine {
       return true;
     }
 
-    // If all 3 slots are occupied, allow immediate consumption for ammo/battery if needed, else warn
     if (item === 'ammo_pickup') {
       p.reserveAmmo += SUPPLY_VALUES.AMMO_PICKUP_BULLETS;
       soundEngine.playPickup('ammo');
@@ -816,7 +766,6 @@ export class JupiterGameEngine {
       return;
     }
 
-    // Check nearby downed teammate for Bandage / Medkit revival first!
     if (item === 'bandage' || item === 'medkit') {
       const downedMate = this.findNearestDownedTeammate(p, 2.5);
       if (downedMate) {
@@ -894,11 +843,17 @@ export class JupiterGameEngine {
     return best;
   }
 
+  private getSlotDeviceType(slotIdx: number): InputDeviceType {
+    const slot = this.inputManager.getJoinedSlots()[slotIdx];
+    return slot?.deviceType ?? 'gamepad';
+  }
+
   private updatePlayerInteraction(p: PlayerEntity, interactPressed: boolean): void {
     p.prompt = null;
     if (p.downed || p.escaped) return;
 
-    const hintKey = PLAYER_CONTROL_HINTS[p.id]?.interact ?? 'E';
+    const devType = this.getSlotDeviceType(p.id);
+    const hintKey = getControlHintsForDevice(devType, this.settings.keybinds).interact;
 
     // 1. Check downed teammate revival
     const downedMate = this.findNearestDownedTeammate(p, 2.5);
@@ -907,7 +862,8 @@ export class JupiterGameEngine {
       const hasBand = p.inventory.includes('bandage');
       if (hasMed || hasBand) {
         const useType: SupplyType = hasMed ? 'medkit' : 'bandage';
-        const revHp = useType === 'medkit' ? SUPPLY_VALUES.MEDKIT_REVIVE : SUPPLY_VALUES.BANDAGE_REVIVE;
+        const revHp =
+          useType === 'medkit' ? SUPPLY_VALUES.MEDKIT_REVIVE : SUPPLY_VALUES.BANDAGE_REVIVE;
         p.prompt = `[${hintKey}] REVIVE ${downedMate.label} (${SUPPLY_META[useType].label} +${revHp} HP)`;
         if (interactPressed) {
           const slotIdx = p.inventory.indexOf(useType);
@@ -919,12 +875,31 @@ export class JupiterGameEngine {
           this.showToast(downedMate, `REVIVED (+${revHp} HP)`);
         }
         return;
-      } else {
-        p.prompt = `${downedMate.label} DOWNED — NEED BANDAGE OR MEDKIT`;
+      }
+      p.prompt = `${downedMate.label} DOWNED — NEED BANDAGE OR MEDKIT`;
+    }
+
+    // 2. Security Override Terminal
+    if (!this.securityUnlocked) {
+      const termDist = Math.hypot(
+        this.world.securityTerminalPos.x - p.x,
+        this.world.securityTerminalPos.z - p.z
+      );
+      if (termDist < 2.35) {
+        p.prompt = `[${hintKey}] OVERRIDE SECURITY ARMORY LOCK`;
+        if (interactPressed) {
+          this.securityUnlocked = true;
+          this.world.setSecurityUnlocked(true);
+          soundEngine.playSecurityUnlocked();
+          for (const pl of this.players) {
+            this.showToast(pl, 'SECURITY ARMORY DOOR UNLOCKED!');
+          }
+        }
+        return;
       }
     }
 
-    // 2. Check open-world supplies
+    // 3. Open-world supplies
     for (const ws of this.world.worldSupplies) {
       if (ws.collected) continue;
       const d = Math.hypot(ws.position.x - p.x, ws.position.z - p.z);
@@ -940,10 +915,10 @@ export class JupiterGameEngine {
       }
     }
 
-    // 3. Check searchable drawers
+    // 4. Searchable Drawer Cabinets (strict single-collection lock)
     for (const dr of this.world.drawers) {
       const d = Math.hypot(dr.position.x - p.x, dr.position.z - p.z);
-      if (d > 2.3) continue;
+      if (d > 2.35) continue;
 
       if (!dr.opened) {
         p.prompt = `[${hintKey}] SEARCH DRAWER`;
@@ -956,7 +931,7 @@ export class JupiterGameEngine {
             dr.lootMesh.visible = true;
             this.showToast(p, `FOUND ${SUPPLY_META[dr.loot].label}`);
           } else {
-            this.showToast(p, 'DRAWER EMPTY');
+            this.showToast(p, 'DRAWER ALREADY EMPTY');
           }
         }
         return;
@@ -969,13 +944,16 @@ export class JupiterGameEngine {
           }
         }
         return;
+      } else {
+        p.prompt = 'DRAWER ALREADY SEARCHED (EMPTY)';
+        return;
       }
     }
 
-    // 4. Check Exit Airlock status prompt when nearby
-    const doorPos = cellToWorld(18.5, 4);
+    // 5. Exit Airlock status prompt when nearby (row 4, cols 27..28)
+    const doorPos = cellToWorld(27.5, 4);
     const doorDist = Math.hypot(doorPos.x - p.x, doorPos.z - p.z);
-    if (!this.exitUnlocked && doorDist < 3.8) {
+    if (!this.exitUnlocked && doorDist < 4.0) {
       const rem = Math.max(0, this.keysRequired - this.keysDefeated);
       p.prompt = `AIRLOCK LOCKED — DEFEAT ${rem} MORE KEY${rem === 1 ? '' : 'S'}`;
     } else if (this.exitUnlocked && doorDist < 4.5 && !isExitZone(p.x, p.z)) {
@@ -983,49 +961,9 @@ export class JupiterGameEngine {
     }
   }
 
-  private pollGamepad(playerIdx: number): {
-    moveX: number;
-    moveY: number;
-    turnX: number;
-    fire: boolean;
-    fireJust: boolean;
-    interact: boolean;
-    flash: boolean;
-    reload: boolean;
-    cycleWeapon: boolean;
-    cycleSlot: boolean;
-    useItem: boolean;
-  } | null {
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const pad = pads[playerIdx];
-    if (!pad || !pad.connected) return null;
-
-    const p = this.players[playerIdx];
-    const prev = p?.prevGamepadButtons ?? [];
-    const just = (idx: number) => Boolean(pad.buttons[idx]?.pressed && !prev[idx]);
-    const deadzone = (v: number) => (Math.abs(v) < 0.18 ? 0 : v);
-
-    const res = {
-      moveX: deadzone(pad.axes[0] || 0),
-      moveY: deadzone(pad.axes[1] || 0),
-      turnX: deadzone(pad.axes[2] || 0),
-      fire: Boolean(pad.buttons[7]?.pressed || pad.buttons[0]?.pressed),
-      fireJust: just(7) || just(0),
-      interact: just(2), // X / Square
-      flash: just(3), // Y / Triangle
-      reload: just(1), // B / Circle
-      cycleWeapon: just(5), // RB
-      cycleSlot: just(4), // LB
-      useItem: just(12) || just(6), // D-pad Up or LT
-    };
-
-    if (p) {
-      p.prevGamepadButtons = pad.buttons.map((b) => b.pressed);
-    }
-    return res;
-  }
-
   private updatePlayers(dt: number): void {
+    const joinedSlots = this.inputManager.getJoinedSlots();
+
     for (const p of this.players) {
       if (p.toastTimer > 0) {
         p.toastTimer -= dt;
@@ -1036,9 +974,8 @@ export class JupiterGameEngine {
       if (p.muzzleFlashTimer > 0) p.muzzleFlashTimer -= dt;
       p.recoilOffset = THREE.MathUtils.damp(p.recoilOffset, 0, 14, dt);
 
-      const gp = this.pollGamepad(p.id);
+      const input: PlayerInputFrame = this.inputManager.samplePlayerInput(p.id, dt);
 
-      // Reload timer
       if (p.reloading) {
         p.reloadTimer -= dt;
         if (p.reloadTimer <= 0) {
@@ -1055,38 +992,24 @@ export class JupiterGameEngine {
       if (p.fireCooldown > 0) p.fireCooldown -= dt;
 
       if (!p.downed && !p.escaped) {
-        // Movement & Turning
-        const turnSpeed = 2.35 * this.settings.turnSpeed;
-        let turnInput = 0;
-        if (this.isActionHeld(p.id, 'turnLeft')) turnInput += 1;
-        if (this.isActionHeld(p.id, 'turnRight')) turnInput -= 1;
-        if (gp) turnInput -= gp.turnX * 1.15;
-        p.yaw += turnInput * turnSpeed * dt;
+        // Independent Camera Look (Mouse for KB+M slot, Right Stick for Gamepad slot)
+        p.yaw += input.lookYawDelta;
+        p.pitch = THREE.MathUtils.clamp(p.pitch + input.lookPitchDelta, -1.15, 1.15);
 
-        // 1P optional Arrow-key pitch/turn fallback if someone uses Arrows in 1P
-        if (this.playerCount === 1) {
-          if (this.heldKeys.has('ArrowLeft')) p.yaw += turnSpeed * dt;
-          if (this.heldKeys.has('ArrowRight')) p.yaw -= turnSpeed * dt;
-          if (this.heldKeys.has('ArrowUp')) p.pitch = Math.min(1.0, p.pitch + 1.5 * dt);
-          if (this.heldKeys.has('ArrowDown')) p.pitch = Math.max(-1.0, p.pitch - 1.5 * dt);
+        // Aim Down Sights (RMB / LT)
+        p.aiming = input.aimHeld;
+        const targetFov = p.aiming ? Math.max(48, this.settings.fov - 12) : this.settings.fov;
+        if (Math.abs(p.camera.fov - targetFov) > 0.1) {
+          p.camera.fov = THREE.MathUtils.damp(p.camera.fov, targetFov, 14, dt);
+          p.camera.updateProjectionMatrix();
         }
 
-        let moveForward = 0;
-        let moveRight = 0;
-        if (this.isActionHeld(p.id, 'forward')) moveForward += 1;
-        if (this.isActionHeld(p.id, 'backward')) moveForward -= 1;
-        if (this.isActionHeld(p.id, 'right')) moveRight += 1;
-        if (this.isActionHeld(p.id, 'left')) moveRight -= 1;
-        if (gp) {
-          moveForward -= gp.moveY;
-          moveRight += gp.moveX;
-        }
-
-        const len = Math.hypot(moveForward, moveRight);
+        // Independent Character Movement (WASD / Left Stick)
+        const len = Math.hypot(input.moveForward, input.moveRight);
         if (len > 0.01) {
-          const normF = moveForward / Math.max(1, len);
-          const normR = moveRight / Math.max(1, len);
-          const speed = 5.15;
+          const normF = input.moveForward / Math.max(1, len);
+          const normR = input.moveRight / Math.max(1, len);
+          const speed = (p.aiming ? 3.85 : 5.25) * Math.min(1, len);
           const sinY = Math.sin(p.yaw);
           const cosY = Math.cos(p.yaw);
           const dx = (-sinY * normF + cosY * normR) * speed * dt;
@@ -1096,14 +1019,41 @@ export class JupiterGameEngine {
             p.x + dx,
             p.z + dz,
             0.42,
-            this.exitUnlocked
+            this.exitUnlocked,
+            this.securityUnlocked
           );
           p.x = resolved.x;
           p.z = resolved.z;
-          p.bobPhase += dt * 9.5;
+
+          if (p.grounded) {
+            p.bobPhase += dt * 9.8;
+            p.footstepAccum += dt;
+            if (p.footstepAccum >= 0.44) {
+              p.footstepAccum = 0;
+              soundEngine.playFootstep(false);
+            }
+          }
         }
 
-        // Flashlight drain & flicker
+        // Jump action (Space / Controller B)
+        if (input.jumpJust && p.grounded) {
+          p.vy = 6.1;
+          p.grounded = false;
+          soundEngine.playFootstep(true);
+        }
+        if (!p.grounded) {
+          const prevVy = p.vy;
+          p.vy -= 18.5 * dt;
+          p.y += p.vy * dt;
+          if (p.y <= 0) {
+            p.y = 0;
+            p.vy = 0;
+            p.grounded = true;
+            if (prevVy < -3.2) soundEngine.playFootstep(true);
+          }
+        }
+
+        // Flashlight drain
         if (p.flashlightOn) {
           p.flashlightCharge = Math.max(0, p.flashlightCharge - FLASHLIGHT_DRAIN_PER_SEC * dt);
           if (p.flashlightCharge <= 0) {
@@ -1113,64 +1063,64 @@ export class JupiterGameEngine {
           }
         }
 
-        // Actions
-        if (this.isActionJustPressed(p.id, 'flashlight') || gp?.flash) {
-          this.toggleFlashlight(p);
-        }
-        if (this.isActionJustPressed(p.id, 'reload') || gp?.reload) {
-          this.startReload(p);
-        }
-        if (this.isActionJustPressed(p.id, 'cycleWeapon') || gp?.cycleWeapon) {
+        // Independent weapon & inventory actions
+        if (input.flashlightJust) this.toggleFlashlight(p);
+        if (input.reloadJust) this.startReload(p);
+        if (input.directWeaponIndex !== null) {
+          this.switchWeapon(p, WEAPON_ORDER[input.directWeaponIndex]);
+        } else if (input.cycleWeaponJust) {
           this.cycleWeapon(p, 1);
         }
-        if (this.isActionJustPressed(p.id, 'cycleSlot') || gp?.cycleSlot) {
-          p.activeSlot = (p.activeSlot + 1) % 3;
+        if (input.cycleSlotJust !== 0) {
+          p.activeSlot = (p.activeSlot + input.cycleSlotJust + 3) % 3;
         }
-        if (this.isActionJustPressed(p.id, 'useItem') || gp?.useItem) {
-          this.useInventorySlot(p);
-        }
+        if (input.useItemJust) this.useInventorySlot(p);
 
-        const interactPressed = this.isActionJustPressed(p.id, 'interact') || Boolean(gp?.interact);
-        this.updatePlayerInteraction(p, interactPressed);
+        this.updatePlayerInteraction(p, input.interactJust);
 
-        // Weapon firing
         const spec = WEAPON_SPECS[p.weapon];
-        const fireHeld =
-          this.isActionHeld(p.id, 'fire') ||
-          (this.playerCount === 1 && this.mouseFireHeld) ||
-          Boolean(gp?.fire);
-        const fireJust =
-          this.isActionJustPressed(p.id, 'fire') ||
-          (this.playerCount === 1 && this.mouseFireJustPressed) ||
-          Boolean(gp?.fireJust);
-
-        if (spec.automatic ? fireHeld : fireJust) {
+        if (spec.automatic ? input.fireHeld : input.fireJust) {
           this.fireWeapon(p);
         }
 
-        // Check Extraction Exit Zone
         if (this.exitUnlocked && isExitZone(p.x, p.z)) {
           p.escaped = true;
           this.showToast(p, 'EXTRACTED!');
         }
+      } else if (p.downed) {
+        p.aiming = false;
+        p.prompt = 'DOWNED — TEAMMATE CAN REVIVE WITH BANDAGE OR MEDKIT';
       } else {
-        p.prompt = p.downed ? 'DOWNED — TEAMMATE CAN REVIVE WITH BANDAGE OR MEDKIT' : 'EXTRACTED';
+        p.aiming = false;
+        p.prompt = 'EXTRACTED';
       }
 
-      // Sync Camera, Flashlight, Bounce Light & Avatar Transforms
+      // Prompt unassigned controller slots clearly
+      const slotInfo = joinedSlots[p.id];
+      if (!slotInfo && !p.prompt) {
+        p.prompt = `SLOT ${p.label}: PRESS ANY BUTTON ON CONTROLLER TO JOIN`;
+      } else if (slotInfo && !slotInfo.connected && !p.prompt) {
+        p.prompt = `${p.label} CONTROLLER DISCONNECTED — RECONNECT TO RESUME`;
+      }
+
+      // Sync Camera
       const bobY = p.downed ? 0.52 : 1.62 + Math.sin(p.bobPhase) * 0.032;
-      p.camera.position.set(p.x, bobY, p.z);
+      p.camera.position.set(p.x, p.y + bobY, p.z);
       const shake = p.damageFlash * 0.05;
       p.camera.rotation.order = 'YXZ';
       p.camera.rotation.y = p.yaw + (shake > 0 ? (Math.random() - 0.5) * shake : 0);
       p.camera.rotation.x = p.downed ? -0.35 : p.pitch + p.recoilOffset * 0.45;
       p.camera.rotation.z = p.downed ? 0.42 : 0;
 
-      // Viewmodel recoil & reload tilt
-      const reloadDrop = p.reloading ? Math.sin((p.reloadTimer / WEAPON_SPECS[p.weapon].reloadTime) * Math.PI) * 0.16 : 0;
+      // Sync Viewmodel (ADS pulls slightly toward center)
+      const reloadDrop = p.reloading
+        ? Math.sin((p.reloadTimer / WEAPON_SPECS[p.weapon].reloadTime) * Math.PI) * 0.16
+        : 0;
+      const aimX = p.aiming ? 0.08 : 0.22;
+      const aimY = p.aiming ? -0.155 : -0.2;
       p.viewmodelRoot.position.set(
-        0.22,
-        -0.2 - reloadDrop + Math.sin(p.bobPhase * 0.5) * 0.008,
+        THREE.MathUtils.damp(p.viewmodelRoot.position.x, aimX, 16, dt),
+        aimY - reloadDrop + Math.sin(p.bobPhase * 0.5) * 0.007,
         -0.32 + p.recoilOffset * 0.45
       );
       p.viewmodelRoot.rotation.x = p.recoilOffset * 1.4 - reloadDrop * 2.2;
@@ -1178,55 +1128,67 @@ export class JupiterGameEngine {
       activeVm.muzzleFlash.visible = p.muzzleFlashTimer > 0;
       activeVm.muzzleFlash.rotation.z += 0.8;
 
-      // Flashlight orientation & wall-occlusion bounce
+      // Flashlight orientation + Wall occlusion
       if (p.flashlightOn && !p.downed && !p.escaped) {
         const lowFlicker =
           p.flashlightCharge < 15 && Math.sin(this.elapsedSeconds * 31 + p.id) > 0.72 ? 0.25 : 1.0;
-        p.flashlight.intensity = 20.0 * lowFlicker;
+        p.flashlight.intensity = 22.0 * lowFlicker;
         p.flashlight.position.copy(p.camera.position);
 
         _euler.set(p.pitch, p.yaw, 0, 'YXZ');
         _dir.set(0, 0, -1).applyEuler(_euler).normalize();
         p.flashlightTarget.position.copy(p.camera.position).addScaledVector(_dir, 10);
 
-        // Raycast against walls so wall blocks visibility distance & places realistic bounce
         _raycaster.set(p.camera.position, _dir);
         _raycaster.near = 0.2;
-        _raycaster.far = 25;
+        _raycaster.far = 26;
         const wallHit = _raycaster.intersectObjects(this.world.wallMeshes, false);
         if (wallHit.length > 0) {
           const hitDist = Math.max(0.4, wallHit[0].distance - 0.35);
           p.bounceLight.position.copy(p.camera.position).addScaledVector(_dir, hitDist);
-          p.bounceLight.intensity = 2.6 * lowFlicker * Math.max(0.25, 1 - hitDist / 24);
-          p.flashlight.distance = Math.min(26, wallHit[0].distance + 1.2);
+          p.bounceLight.intensity = 2.6 * lowFlicker * Math.max(0.25, 1 - hitDist / 25);
+          p.flashlight.distance = Math.min(27, wallHit[0].distance + 1.1);
         } else {
           p.bounceLight.position.copy(p.camera.position).addScaledVector(_dir, 14);
           p.bounceLight.intensity = 0.8 * lowFlicker;
-          p.flashlight.distance = 26;
+          p.flashlight.distance = 27;
         }
       } else {
         p.flashlight.intensity = 0;
         p.bounceLight.intensity = 0;
       }
 
-      // Sync teammate avatar
-      p.avatar.group.position.set(p.x, p.downed ? -0.45 : 0, p.z);
+      // Sync teammate 3rd-person survivor avatar
+      p.avatar.group.position.set(p.x, p.downed ? -0.45 : p.y, p.z);
       p.avatar.group.rotation.y = p.yaw;
       p.avatar.group.rotation.z = p.downed ? Math.PI * 0.44 : 0;
       p.avatar.headGroup.rotation.x = p.pitch;
     }
   }
 
+  private pickWalkableNeighborCenter(x: number, z: number): { x: number; z: number } {
+    const cell = worldToCell(x, z);
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    const open = dirs.filter(([dc, dr]) => !isWallCell(cell.col + dc, cell.row + dr, this.exitUnlocked, this.securityUnlocked));
+    if (open.length === 0) return cellToWorld(cell.col, cell.row);
+    const pick = open[Math.floor(Math.random() * open.length)];
+    return cellToWorld(cell.col + pick[0], cell.row + pick[1]);
+  }
+
   private updateKeys(dt: number): void {
     const livingPlayers = this.players.filter((pl) => !pl.downed && !pl.escaped);
 
     for (const k of this.keys) {
-      k.bobPhase += dt * 4.2;
+      k.bobPhase += dt * 4.8;
       if (k.attackCooldown > 0) k.attackCooldown -= dt;
       if (k.alertCooldown > 0) k.alertCooldown -= dt;
       if (k.hitFlashTimer > 0) k.hitFlashTimer -= dt;
 
-      // Hit freeze / slow recovery
       if (k.freezeTimer > 0) {
         k.freezeTimer -= dt;
         k.rig.bowGroup.rotation.z = Math.sin(this.elapsedSeconds * 45) * 0.14;
@@ -1236,7 +1198,7 @@ export class JupiterGameEngine {
         continue;
       }
 
-      const speedMult = k.slowTimer > 0 ? 0.32 : 1.0;
+      const speedMult = k.slowTimer > 0 ? 0.35 : 1.0;
       if (k.slowTimer > 0) {
         k.slowTimer -= dt;
         k.rig.eyeMat.emissive.setHex(0x38bdf8);
@@ -1247,15 +1209,18 @@ export class JupiterGameEngine {
       }
       k.rig.bowGroup.rotation.z = Math.sin(k.bobPhase * 0.7) * 0.08;
 
-      // Detection check against living players
+      // Responsive multi-player detection
       let spottedPlayer: PlayerEntity | null = null;
       let spottedDist = Infinity;
 
       for (const pl of livingPlayers) {
         const dist = Math.hypot(pl.x - k.x, pl.z - k.z);
-        const detectRange = pl.flashlightOn ? 21 : 13.5;
+        const detectRange = pl.flashlightOn ? 23.5 : 15.0;
         if (dist < detectRange && dist < spottedDist) {
-          if (hasLineOfSight(k.x, k.z, pl.x, pl.z, this.exitUnlocked)) {
+          if (
+            dist < 3.6 ||
+            hasLineOfSight(k.x, k.z, pl.x, pl.z, this.exitUnlocked, this.securityUnlocked)
+          ) {
             spottedDist = dist;
             spottedPlayer = pl;
           }
@@ -1265,11 +1230,11 @@ export class JupiterGameEngine {
       if (spottedPlayer) {
         if (k.state === 'roam' && k.alertCooldown <= 0) {
           soundEngine.playKeyAlert();
-          k.alertCooldown = 4.5;
+          k.alertCooldown = 4.0;
         }
-        k.state = 'chase';
+        k.state = k.state === 'windup' ? 'windup' : 'chase';
         k.targetPlayerId = spottedPlayer.id;
-        k.memoryTimer = 5.5;
+        k.memoryTimer = 7.2;
       } else if (k.state === 'chase') {
         k.memoryTimer -= dt;
         if (k.memoryTimer <= 0) {
@@ -1283,19 +1248,18 @@ export class JupiterGameEngine {
           ? livingPlayers.find((pl) => pl.id === k.targetPlayerId) ?? null
           : null;
 
-      // Windup & Attack state
       if (k.state === 'windup') {
         k.windupTimer -= dt;
-        k.rig.leftArm.rotation.x = -1.6;
-        k.rig.rightArm.rotation.x = -1.6;
+        k.rig.leftArm.rotation.x = -1.65;
+        k.rig.rightArm.rotation.x = -1.65;
         if (k.windupTimer <= 0) {
           if (targetPlayer) {
             const d = Math.hypot(targetPlayer.x - k.x, targetPlayer.z - k.z);
-            if (d < 2.15) {
+            if (d < 2.25) {
               this.damagePlayer(targetPlayer, 18);
             }
           }
-          k.attackCooldown = 1.15;
+          k.attackCooldown = 1.05;
           k.state = targetPlayer ? 'chase' : 'roam';
         }
         continue;
@@ -1303,59 +1267,122 @@ export class JupiterGameEngine {
 
       let moveTargetX = k.x;
       let moveTargetZ = k.z;
-      let moveSpeed = 2.05 * speedMult;
+      let moveSpeed = 2.75 * speedMult;
 
       if (k.state === 'chase' && targetPlayer) {
         const dToTarget = Math.hypot(targetPlayer.x - k.x, targetPlayer.z - k.z);
-        if (dToTarget < 1.55 && k.attackCooldown <= 0) {
+        if (dToTarget < 1.65 && k.attackCooldown <= 0) {
           k.state = 'windup';
-          k.windupTimer = 0.38;
+          k.windupTimer = 0.34;
           continue;
         }
-        moveSpeed = 3.55 * speedMult;
-        if (hasLineOfSight(k.x, k.z, targetPlayer.x, targetPlayer.z, this.exitUnlocked)) {
+        moveSpeed = 4.55 * speedMult;
+        if (
+          hasLineOfSight(
+            k.x,
+            k.z,
+            targetPlayer.x,
+            targetPlayer.z,
+            this.exitUnlocked,
+            this.securityUnlocked
+          )
+        ) {
           moveTargetX = targetPlayer.x;
           moveTargetZ = targetPlayer.z;
         } else {
-          const nextStep = findNextPathTarget(k.x, k.z, targetPlayer.x, targetPlayer.z, this.exitUnlocked);
+          const nextStep = findNextPathTarget(
+            k.x,
+            k.z,
+            targetPlayer.x,
+            targetPlayer.z,
+            this.exitUnlocked,
+            this.securityUnlocked
+          );
           moveTargetX = nextStep.x;
           moveTargetZ = nextStep.z;
         }
       } else {
-        // Roaming patrol
         const patrolPos = cellToWorld(k.patrolCell.col, k.patrolCell.row);
-        if (Math.hypot(patrolPos.x - k.x, patrolPos.z - k.z) < 1.4) {
+        if (Math.hypot(patrolPos.x - k.x, patrolPos.z - k.z) < 1.45) {
           k.patrolCell = KEY_SPAWN_CELLS[Math.floor(Math.random() * KEY_SPAWN_CELLS.length)];
         }
-        const nextStep = findNextPathTarget(k.x, k.z, patrolPos.x, patrolPos.z, this.exitUnlocked);
+        const nextStep = findNextPathTarget(
+          k.x,
+          k.z,
+          patrolPos.x,
+          patrolPos.z,
+          this.exitUnlocked,
+          this.securityUnlocked
+        );
         moveTargetX = nextStep.x;
         moveTargetZ = nextStep.z;
       }
 
+      // If stuck on a corner, steer toward an open neighbor cell center
+      if (k.stuckTimer > 0.32) {
+        const unstick = this.pickWalkableNeighborCenter(k.x, k.z);
+        moveTargetX = unstick.x;
+        moveTargetZ = unstick.z;
+        if (k.stuckTimer > 0.75) {
+          k.patrolCell = KEY_SPAWN_CELLS[Math.floor(Math.random() * KEY_SPAWN_CELLS.length)];
+          k.stuckTimer = 0;
+        }
+      }
+
+      const prevX = k.x;
+      const prevZ = k.z;
       const dx = moveTargetX - k.x;
       const dz = moveTargetZ - k.z;
       const dist = Math.hypot(dx, dz);
+
       if (dist > 0.05) {
         const vx = (dx / dist) * moveSpeed * dt;
         const vz = (dz / dist) * moveSpeed * dt;
-        const resolved = resolveCircleGridCollision(k.x + vx, k.z + vz, 0.42, this.exitUnlocked);
+        const resolved = resolveCircleGridCollision(
+          k.x + vx,
+          k.z + vz,
+          0.4,
+          this.exitUnlocked,
+          this.securityUnlocked
+        );
         k.x = resolved.x;
         k.z = resolved.z;
+
+        const movedDist = Math.hypot(k.x - prevX, k.z - prevZ);
+        if (movedDist < moveSpeed * dt * 0.25) {
+          k.stuckTimer += dt;
+        } else {
+          k.stuckTimer = Math.max(0, k.stuckTimer - dt * 2);
+        }
 
         const desiredYaw = Math.atan2(dx, dz);
         let diff = desiredYaw - k.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        k.yaw += diff * Math.min(1, dt * 8);
+        k.yaw += diff * Math.min(1, dt * 9);
       }
 
       k.rig.group.position.set(k.x, 0, k.z);
       k.rig.group.rotation.y = k.yaw;
       k.rig.coreGroup.position.y = 0.25 + Math.sin(k.bobPhase) * 0.08;
-      const swing = Math.sin(k.bobPhase * 1.4) * (k.state === 'chase' ? 0.55 : 0.2);
+      const swing = Math.sin(k.bobPhase * 1.45) * (k.state === 'chase' ? 0.62 : 0.22);
       k.rig.leftArm.rotation.x = swing;
       k.rig.rightArm.rotation.x = -swing;
     }
+
+    // Update spatial 3D "KEYS KEYS KEYS" + TV-static audio
+    const listeners: AudioListenerPose[] = livingPlayers.map((pl) => ({
+      x: pl.x,
+      z: pl.z,
+      yaw: pl.yaw,
+    }));
+    const spatialKeys: SpatialKeyPose[] = this.keys.map((k) => ({
+      id: k.id,
+      x: k.x,
+      z: k.z,
+      activeChasing: k.state === 'chase' || k.state === 'windup',
+    }));
+    soundEngine.updateKeySpatialAudio(listeners, spatialKeys, dt, this.phase === 'playing');
   }
 
   private damagePlayer(p: PlayerEntity, amount: number): void {
@@ -1377,19 +1404,19 @@ export class JupiterGameEngine {
     const standing = this.players.filter((pl) => !pl.downed && !pl.escaped);
     const escaped = this.players.filter((pl) => pl.escaped);
 
-    // Victory if all non-downed players have escaped (and at least 1 escaped)
     if (escaped.length > 0 && standing.length === 0) {
       this.phase = 'victory';
       this.releasePointerLock();
+      soundEngine.silenceAllKeyVoices();
       soundEngine.playOutcome(true);
       this.emitHud();
       return;
     }
 
-    // Game Over if no standing players and nobody escaped
     if (standing.length === 0 && escaped.length === 0) {
       this.phase = 'gameover';
       this.releasePointerLock();
+      soundEngine.silenceAllKeyVoices();
       soundEngine.playOutcome(false);
       this.emitHud();
     }
@@ -1435,16 +1462,15 @@ export class JupiterGameEngine {
         { x: hw, y: 0, w: totalW - hw, h: totalH, leftPct: 50, topPct: 0, widthPct: 50, heightPct: 100 },
       ];
     }
-    // 3 or 4 players: 2x2 grid (WebGL Y=0 is bottom!)
     const hw = Math.floor(totalW / 2);
     const hh = Math.floor(totalH / 2);
     const rects = [
-      { x: 0, y: hh, w: hw, h: totalH - hh, leftPct: 0, topPct: 0, widthPct: 50, heightPct: 50 }, // Top-Left P1
-      { x: hw, y: hh, w: totalW - hw, h: totalH - hh, leftPct: 50, topPct: 0, widthPct: 50, heightPct: 50 }, // Top-Right P2
-      { x: 0, y: 0, w: hw, h: hh, leftPct: 0, topPct: 50, widthPct: 50, heightPct: 50 }, // Bottom-Left P3
+      { x: 0, y: hh, w: hw, h: totalH - hh, leftPct: 0, topPct: 0, widthPct: 50, heightPct: 50 },
+      { x: hw, y: hh, w: totalW - hw, h: totalH - hh, leftPct: 50, topPct: 0, widthPct: 50, heightPct: 50 },
+      { x: 0, y: 0, w: hw, h: hh, leftPct: 0, topPct: 50, widthPct: 50, heightPct: 50 },
     ];
     if (count === 4) {
-      rects.push({ x: hw, y: 0, w: totalW - hw, h: hh, leftPct: 50, topPct: 50, widthPct: 50, heightPct: 50 }); // Bottom-Right P4
+      rects.push({ x: hw, y: 0, w: totalW - hw, h: hh, leftPct: 50, topPct: 50, widthPct: 50, heightPct: 50 });
     }
     return rects;
   }
@@ -1452,6 +1478,10 @@ export class JupiterGameEngine {
   private renderScene(): void {
     const w = this.renderer.domElement.clientWidth || window.innerWidth;
     const h = this.renderer.domElement.clientHeight || window.innerHeight;
+
+    if (!this.isSoftwareGl) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
 
     if (this.phase === 'menu' || this.players.length === 0) {
       this.renderer.setScissorTest(false);
@@ -1463,7 +1493,6 @@ export class JupiterGameEngine {
     const viewports = this.getViewportRects(this.playerCount, w, h);
     this.renderer.setScissorTest(true);
 
-    // Clear whole screen first (important for 3P 4th quadrant)
     this.renderer.setScissor(0, 0, w, h);
     this.renderer.setViewport(0, 0, w, h);
     this.renderer.clear();
@@ -1474,7 +1503,6 @@ export class JupiterGameEngine {
       p.camera.aspect = vp.w / Math.max(1, vp.h);
       p.camera.updateProjectionMatrix();
 
-      // Show only this player's viewmodel and hide their own 3rd-person avatar
       for (let j = 0; j < this.players.length; j++) {
         this.players[j].viewmodelRoot.visible = j === i && !p.downed && !p.escaped;
         this.players[j].avatar.group.visible = j !== i;
@@ -1491,41 +1519,49 @@ export class JupiterGameEngine {
     const w = this.renderer.domElement.clientWidth || window.innerWidth;
     const h = this.renderer.domElement.clientHeight || window.innerHeight;
     const viewports = this.getViewportRects(this.playerCount, w, h);
+    const joinedSlots = this.inputManager.getJoinedSlots();
 
-    const playerSnapshots: PlayerHudSnapshot[] = this.players.map((p, idx) => ({
-      id: p.id,
-      label: p.label,
-      color: p.color,
-      hp: Math.ceil(p.hp),
-      maxHp: MAX_PLAYER_HP,
-      downed: p.downed,
-      escaped: p.escaped,
-      flashlightOn: p.flashlightOn,
-      flashlightCharge: Math.round(p.flashlightCharge),
-      weapon: p.weapon,
-      magAmmo: { ...p.magAmmo },
-      reserveAmmo: p.reserveAmmo,
-      reloading: p.reloading,
-      reloadProgress: p.reloading
-        ? 1 - p.reloadTimer / WEAPON_SPECS[p.weapon].reloadTime
-        : 0,
-      inventory: [...p.inventory],
-      activeSlot: p.activeSlot,
-      prompt: p.prompt,
-      toast: p.toast,
-      damageFlash: p.damageFlash,
-      hitmarker: p.hitmarker,
-      sectorName: getSectorName(p.x, p.z),
-      kills: p.kills,
-      viewport: {
-        leftPct: viewports[idx].leftPct,
-        topPct: viewports[idx].topPct,
-        widthPct: viewports[idx].widthPct,
-        heightPct: viewports[idx].heightPct,
-      },
-    }));
+    const playerSnapshots: PlayerHudSnapshot[] = this.players.map((p, idx) => {
+      const slot = joinedSlots[idx];
+      return {
+        id: p.id,
+        label: p.label,
+        color: p.color,
+        deviceType: slot?.deviceType ?? 'gamepad',
+        deviceName: slot?.deviceName ?? 'Press Controller Button',
+        connected: slot ? slot.connected : false,
+        hp: Math.ceil(p.hp),
+        maxHp: MAX_PLAYER_HP,
+        downed: p.downed,
+        escaped: p.escaped,
+        aiming: p.aiming,
+        flashlightOn: p.flashlightOn,
+        flashlightCharge: Math.round(p.flashlightCharge),
+        weapon: p.weapon,
+        magAmmo: { ...p.magAmmo },
+        reserveAmmo: p.reserveAmmo,
+        reloading: p.reloading,
+        reloadProgress: p.reloading
+          ? 1 - p.reloadTimer / WEAPON_SPECS[p.weapon].reloadTime
+          : 0,
+        inventory: [...p.inventory],
+        activeSlot: p.activeSlot,
+        prompt: p.prompt,
+        toast: p.toast,
+        damageFlash: p.damageFlash,
+        hitmarker: p.hitmarker,
+        sectorName: getSectorName(p.x, p.z),
+        kills: p.kills,
+        viewport: {
+          leftPct: viewports[idx].leftPct,
+          topPct: viewports[idx].topPct,
+          widthPct: viewports[idx].widthPct,
+          heightPct: viewports[idx].heightPct,
+        },
+      };
+    });
 
-    const exitPos = cellToWorld(18.5, 1.5);
+    const exitPos = cellToWorld(27.5, 1.5);
 
     this.onHudUpdate({
       phase: this.phase,
@@ -1533,8 +1569,11 @@ export class JupiterGameEngine {
       keysDefeated: this.keysDefeated,
       keysRequired: this.keysRequired,
       exitUnlocked: this.exitUnlocked,
+      securityUnlocked: this.securityUnlocked,
       elapsedSeconds: this.elapsedSeconds,
-      pointerLocked: this.pointerLocked,
+      pointerLocked: this.inputManager.isPointerLocked(),
+      joinedSlots,
+      notifications: this.inputManager.getNotifications(),
       players: playerSnapshots,
       radarInfo:
         this.playerCount === 3
@@ -1566,13 +1605,16 @@ export class JupiterGameEngine {
     this.lastTime = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
+    // Poll dynamic device join/disconnect + controller menu navigation
+    this.inputManager.pollGlobalDevices(dt, this.phase !== 'playing');
+
     if (this.phase === 'menu') {
       this.elapsedSeconds += dt;
-      const bridgeCenter = cellToWorld(3.5, 2.5);
+      const bridgeCenter = cellToWorld(4.5, 2.5);
       this.menuCamera.position.x = bridgeCenter.x + Math.sin(this.elapsedSeconds * 0.22) * 2.2;
       this.menuCamera.position.z = bridgeCenter.z + Math.cos(this.elapsedSeconds * 0.16) * 1.4;
-      this.menuCamera.lookAt(bridgeCenter.x + 2, 1.5, bridgeCenter.z - 22);
-      this.world.update(dt, this.elapsedSeconds, false);
+      this.menuCamera.lookAt(bridgeCenter.x + 1, 1.5, bridgeCenter.z - 22);
+      this.world.update(dt, this.elapsedSeconds, false, false);
       for (const k of this.keys) {
         k.bobPhase += dt * 3;
         k.rig.coreGroup.position.y = 0.25 + Math.sin(k.bobPhase) * 0.08;
@@ -1580,7 +1622,7 @@ export class JupiterGameEngine {
       }
     } else if (this.phase === 'playing') {
       this.elapsedSeconds += dt;
-      this.world.update(dt, this.elapsedSeconds, this.exitUnlocked);
+      this.world.update(dt, this.elapsedSeconds, this.exitUnlocked, this.securityUnlocked);
       this.updatePlayers(dt);
       this.updateKeys(dt);
       this.updateParticles(dt);
@@ -1593,9 +1635,7 @@ export class JupiterGameEngine {
       }
     }
 
-    this.justPressedKeys.clear();
-    this.mouseFireJustPressed = false;
-
+    this.inputManager.endFrame();
     this.renderScene();
     this.scheduleNextFrame();
   };
@@ -1626,7 +1666,11 @@ export class JupiterGameEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
-    this.unbindEvents();
+    if (this.unsubInputChange) this.unsubInputChange();
+    window.removeEventListener('resize', this.handleResize);
+    this.renderer.domElement.removeEventListener('mousedown', this.handleCanvasClick);
+    this.inputManager.dispose();
+    soundEngine.silenceAllKeyVoices();
     this.clearDynamicEntities();
     this.textures.dispose();
     this.sharedParticleMat.dispose();
