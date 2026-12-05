@@ -18,6 +18,12 @@ export interface WeaponViewmodelRig {
   muzzleFlash: THREE.Mesh;
 }
 
+export interface FlashlightViewmodelRig {
+  group: THREE.Group;
+  lensMat: THREE.MeshStandardMaterial;
+  beamCone: THREE.Mesh;
+}
+
 export interface PlayerAvatarRig {
   group: THREE.Group;
   headGroup: THREE.Group;
@@ -268,6 +274,104 @@ export function createWeaponViewmodel(weapon: WeaponId): WeaponViewmodelRig {
   return { group, muzzleFlash };
 }
 
+export function createFlashlightViewmodel(): FlashlightViewmodelRig {
+  const group = new THREE.Group();
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.36,
+    metalness: 0.86,
+  });
+  const gripMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.82,
+    metalness: 0.18,
+  });
+  const ringMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.3,
+    metalness: 0.6,
+  });
+  const lensMat = new THREE.MeshStandardMaterial({
+    color: 0xfff7d6,
+    emissive: 0xffe8a3,
+    emissiveIntensity: 1.6,
+    roughness: 0.15,
+  });
+
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.03, 0.24, 14), gripMat);
+  handle.rotation.x = Math.PI / 2;
+  handle.position.set(0, 0, -0.04);
+
+  const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.034, 0.09, 14), bodyMat);
+  bezel.rotation.x = Math.PI / 2;
+  bezel.position.set(0, 0, -0.195);
+
+  const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.025, 14), ringMat);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.set(0, 0, -0.145);
+
+  const switchBtn = new THREE.Mesh(
+    new THREE.BoxGeometry(0.018, 0.016, 0.032),
+    new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.4 })
+  );
+  switchBtn.position.set(0, 0.034, -0.07);
+
+  const lens = new THREE.Mesh(new THREE.CircleGeometry(0.041, 14), lensMat);
+  lens.rotation.y = Math.PI;
+  lens.position.set(0, 0, -0.242);
+
+  // Subtle translucent beam cone emanating from the torch head
+  const beamGeo = new THREE.ConeGeometry(0.85, 3.6, 18, 1, true);
+  beamGeo.translate(0, -1.8, 0);
+  beamGeo.rotateX(Math.PI / 2);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xfff1c9,
+    transparent: true,
+    opacity: 0.065,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  const beamCone = new THREE.Mesh(beamGeo, beamMat);
+  beamCone.position.set(0, 0, -0.24);
+
+  group.add(handle, bezel, ring, switchBtn, lens, beamCone);
+  return { group, lensMat, beamCone };
+}
+
+export function createConsumableViewmodel(kind: 'bandage' | 'medkit'): THREE.Group {
+  const group = new THREE.Group();
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.45, metalness: 0.12 });
+  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.8 });
+
+  if (kind === 'medkit') {
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.14, 0.16),
+      new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.4, metalness: 0.28 })
+    );
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.025, 0.012), whiteMat);
+    crossH.position.set(0, 0.01, 0.084);
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.09, 0.012), whiteMat);
+    crossV.position.set(0, 0.01, 0.084);
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.04, 0.009, 6, 12, Math.PI), darkMetal);
+    handle.position.set(0, 0.072, 0);
+    group.add(box, crossH, crossV, handle);
+    group.rotation.y = -0.35;
+  } else {
+    const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.13, 14), whiteMat);
+    roll.rotation.z = 0.25;
+    const band = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.068, 0.068, 0.042, 14),
+      new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.48, metalness: 0.1 })
+    );
+    band.rotation.z = 0.25;
+    group.add(roll, band);
+  }
+
+  return group;
+}
+
 export function createPlayerAvatar(colorHex: string, contactShadowTex: THREE.Texture): PlayerAvatarRig {
   const group = new THREE.Group();
 
@@ -469,6 +573,41 @@ export function createSupplyPickupModel(type: SupplyType): THREE.Group {
     const latch = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.06, 0.03), darkMetal);
     latch.position.set(0, 0.1, 0.115);
     group.add(box, stripe, latch);
+  } else if (type === 'flashlight') {
+    const body = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.05, 0.3, 14),
+      darkMetal
+    );
+    body.rotation.z = Math.PI / 2;
+    body.position.y = 0.07;
+    const bezel = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.078, 0.058, 0.1, 14),
+      darkMetal
+    );
+    bezel.rotation.z = Math.PI / 2;
+    bezel.position.set(0.18, 0.07, 0);
+    const accent = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.062, 0.062, 0.04, 14),
+      new THREE.MeshStandardMaterial({
+        color: 0xfacc15,
+        emissive: 0xeab308,
+        emissiveIntensity: 0.9,
+        roughness: 0.28,
+      })
+    );
+    accent.rotation.z = Math.PI / 2;
+    accent.position.set(0.11, 0.07, 0);
+    const lens = new THREE.Mesh(
+      new THREE.CircleGeometry(0.068, 12),
+      new THREE.MeshStandardMaterial({
+        color: 0xfff7cc,
+        emissive: 0xfef08a,
+        emissiveIntensity: 1.5,
+      })
+    );
+    lens.rotation.y = Math.PI / 2;
+    lens.position.set(0.232, 0.07, 0);
+    group.add(body, bezel, accent, lens);
   } else {
     // shared_ammo
     const crate = new THREE.Mesh(

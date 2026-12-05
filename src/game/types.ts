@@ -11,7 +11,18 @@ export type SupplyType =
   | 'ammo_pickup'
   | 'bandage'
   | 'medkit'
-  | 'battery';
+  | 'battery'
+  | 'flashlight';
+
+export type InventoryItemType = 'gun' | 'flashlight' | 'bandage' | 'medkit';
+
+export interface InventorySlotItem {
+  type: InventoryItemType;
+  count: number;
+}
+
+export const INVENTORY_SLOT_COUNT = 4;
+export const MAX_ITEM_STACK = 64;
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -139,6 +150,13 @@ export const SUPPLY_META: Record<SupplyType, SupplyMeta> = {
     description: '+50% flashlight charge',
     color: '#fde047',
   },
+  flashlight: {
+    type: 'flashlight',
+    label: 'FLASHLIGHT',
+    shortLabel: 'FLASHLIGHT',
+    description: 'High-beam tactical torch (1 slot)',
+    color: '#fef08a',
+  },
 };
 
 export interface KeyboardKeybinds {
@@ -153,6 +171,7 @@ export interface KeyboardKeybinds {
   cycleWeapon: string;
   cycleSlot: string;
   useItem: string;
+  swapSlot: string;
 }
 
 export const DEFAULT_KB_KEYBINDS: KeyboardKeybinds = {
@@ -167,6 +186,7 @@ export const DEFAULT_KB_KEYBINDS: KeyboardKeybinds = {
   cycleWeapon: 'KeyZ',
   cycleSlot: 'KeyQ',
   useItem: 'KeyC',
+  swapSlot: 'KeyG',
 };
 
 export interface AdaptiveControlHint {
@@ -181,6 +201,7 @@ export interface AdaptiveControlHint {
   weapon: string;
   slot: string;
   useItem: string;
+  swapSlot: string;
   pause: string;
 }
 
@@ -201,6 +222,7 @@ export function getControlHintsForDevice(
       weapon: 'Y',
       slot: 'LB / RB',
       useItem: 'D-Up',
+      swapSlot: 'Back',
       pause: 'Start',
     };
   }
@@ -215,9 +237,10 @@ export function getControlHintsForDevice(
     reload: fmt(kbBinds.reload),
     flashlight: fmt(kbBinds.flashlight),
     jump: fmt(kbBinds.jump),
-    weapon: `${fmt(kbBinds.cycleWeapon)} / 1-3`,
-    slot: fmt(kbBinds.cycleSlot),
+    weapon: fmt(kbBinds.cycleWeapon),
+    slot: `1-4 / ${fmt(kbBinds.cycleSlot)}`,
     useItem: fmt(kbBinds.useItem),
+    swapSlot: fmt(kbBinds.swapSlot),
     pause: 'ESC',
   };
 }
@@ -275,9 +298,9 @@ export interface PlayerHudSnapshot {
   reserveAmmo: number;
   reloading: boolean;
   reloadProgress: number;
-  medkits: number;
-  bandages: number;
-  activeSlot: number; // 0 = Gun, 1 = Flashlight, 2 = Medkit/Bandage Stack
+  slots: (InventorySlotItem | null)[];
+  activeSlot: number; // 0..3
+  activeItemType: InventoryItemType | null;
   prompt: string | null;
   toast: string | null;
   damageFlash: number;

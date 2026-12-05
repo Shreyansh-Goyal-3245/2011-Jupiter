@@ -290,9 +290,10 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
     { key: 'reload', label: 'Reload Weapon' },
     { key: 'flashlight', label: 'Toggle Flashlight' },
     { key: 'jump', label: 'Jump' },
-    { key: 'cycleWeapon', label: 'Switch Weapon' },
-    { key: 'cycleSlot', label: 'Select Slot (Gun/Light/Meds)' },
-    { key: 'useItem', label: 'Use Active Slot' },
+    { key: 'cycleWeapon', label: 'Switch Weapon (Pistol/Rifle/SMG)' },
+    { key: 'cycleSlot', label: 'Cycle Inventory Slot (1-4 / Wheel)' },
+    { key: 'useItem', label: 'Use Selected Slot Item' },
+    { key: 'swapSlot', label: 'Swap Item to Next Slot (or Shift+1-4)' },
   ];
 
   return (
@@ -339,7 +340,8 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
             </div>
             <div className="flex justify-between"><span className="text-slate-400">Move</span><span>{kbHints.move}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Look / Camera</span><span>{kbHints.look}</span></div>
-            <div className="flex justify-between"><span className="text-slate-400">Shoot / Aim</span><span>LMB / RMB</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Use Active Item / Aim</span><span>LMB / RMB</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Direct Select Slot</span><span>1 – 4</span></div>
             {rebindRows.map((row) => (
               <div key={row.key} className="flex items-center justify-between gap-2">
                 <span className="text-slate-400">{row.label}</span>
@@ -369,14 +371,15 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
             </div>
             <div className="flex justify-between"><span className="text-slate-400">Move Character</span><span>{padHints.move}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Camera / POV Look</span><span>{padHints.look}</span></div>
-            <div className="flex justify-between"><span className="text-slate-400">Shoot / Aim</span><span>{padHints.shoot} / {padHints.aim}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Use Active Item / Aim</span><span>{padHints.shoot} / {padHints.aim}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Interact / Confirm</span><span>{padHints.interact} / Cross</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Jump / Back (Menus)</span><span>{padHints.jump} / Circle</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Reload</span><span>{padHints.reload} / Square</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Switch Weapon</span><span>{padHints.weapon} / Triangle</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Flashlight</span><span>{padHints.flashlight}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Use Active Slot</span><span>{padHints.useItem}</span></div>
-            <div className="flex justify-between"><span className="text-slate-400">Select Slot (Gun/Light/Meds)</span><span>{padHints.slot}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Select Slot (1–4)</span><span>{padHints.slot}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Swap Item to Next Slot</span><span>{padHints.swapSlot}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Menu Navigation</span><span>D-Pad / Left Stick</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Pause Menu</span><span>{padHints.pause}</span></div>
           </div>

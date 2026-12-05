@@ -22,7 +22,9 @@ export interface PlayerInputFrame {
   flashlightJust: boolean;
   jumpJust: boolean;
   cycleWeaponJust: boolean;
-  directWeaponIndex: number | null; // 0, 1, 2
+  directSlotIndex: number | null; // 0, 1, 2, 3
+  swapSlotJust: boolean; // swap active item with next slot
+  swapTargetSlot: number | null; // Shift+1..4 moves/swaps active item to target slot
   cycleSlotJust: number; // -1, 0, +1
   useItemJust: boolean;
 }
@@ -482,7 +484,9 @@ export class DynamicInputManager {
       flashlightJust: false,
       jumpJust: false,
       cycleWeaponJust: false,
-      directWeaponIndex: null,
+      directSlotIndex: null,
+      swapSlotJust: false,
+      swapTargetSlot: null,
       cycleSlotJust: 0,
       useItemJust: false,
     };
@@ -513,10 +517,18 @@ export class DynamicInputManager {
         if (this.heldKeys.has('ArrowDown')) lookPitch -= 1.4 * dt;
       }
 
-      let directWeaponIndex: number | null = null;
-      if (this.justPressedKeys.has('Digit1')) directWeaponIndex = 0;
-      else if (this.justPressedKeys.has('Digit2')) directWeaponIndex = 1;
-      else if (this.justPressedKeys.has('Digit3')) directWeaponIndex = 2;
+      const shiftHeld =
+        this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight');
+      let pressedDigit: number | null = null;
+      if (this.justPressedKeys.has('Digit1')) pressedDigit = 0;
+      else if (this.justPressedKeys.has('Digit2')) pressedDigit = 1;
+      else if (this.justPressedKeys.has('Digit3')) pressedDigit = 2;
+      else if (this.justPressedKeys.has('Digit4')) pressedDigit = 3;
+
+      const directSlotIndex = !shiftHeld ? pressedDigit : null;
+      const swapTargetSlot = shiftHeld ? pressedDigit : null;
+      const cycleSlotJust =
+        (this.justPressedKeys.has(kb.cycleSlot) ? 1 : 0) + this.mouseWheelDir;
 
       return {
         moveForward: moveF,
@@ -530,10 +542,11 @@ export class DynamicInputManager {
         reloadJust: this.justPressedKeys.has(kb.reload),
         flashlightJust: this.justPressedKeys.has(kb.flashlight),
         jumpJust: this.justPressedKeys.has(kb.jump),
-        cycleWeaponJust:
-          this.justPressedKeys.has(kb.cycleWeapon) || this.mouseWheelDir !== 0,
-        directWeaponIndex,
-        cycleSlotJust: this.justPressedKeys.has(kb.cycleSlot) ? 1 : 0,
+        cycleWeaponJust: this.justPressedKeys.has(kb.cycleWeapon),
+        directSlotIndex,
+        swapSlotJust: this.justPressedKeys.has(kb.swapSlot),
+        swapTargetSlot,
+        cycleSlotJust,
         useItemJust: this.justPressedKeys.has(kb.useItem),
       };
     }
@@ -575,7 +588,9 @@ export class DynamicInputManager {
       jumpJust: just(1), // B / Circle
       reloadJust: just(2), // X / Square
       cycleWeaponJust: just(3), // Y / Triangle
-      directWeaponIndex: null,
+      directSlotIndex: null,
+      swapSlotJust: just(8), // Back / Select swaps item slot
+      swapTargetSlot: null,
       cycleSlotJust: (just(5) || just(15) ? 1 : 0) - (just(4) || just(14) ? 1 : 0), // LB/RB or D-Left/D-Right
       useItemJust: just(12), // D-Pad Up
       flashlightJust: just(13), // D-Pad Down

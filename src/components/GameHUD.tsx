@@ -37,6 +37,9 @@ const PlayerViewportHud: React.FC<{
   const spec = WEAPON_SPECS[p.weapon];
   const hpPct = Math.max(0, Math.min(100, (p.hp / p.maxHp) * 100));
   const hpColor = p.hp > 50 ? '#34d399' : p.hp > 25 ? '#f59e0b' : '#ef4444';
+  const hasTorch = p.slots.some((s) => s?.type === 'flashlight');
+  const torchLit = p.activeItemType === 'flashlight' && p.flashlightOn && p.flashlightCharge > 0;
+  const activeItem = p.slots[p.activeSlot];
 
   return (
     <div
@@ -58,7 +61,7 @@ const PlayerViewportHud: React.FC<{
         />
       )}
 
-      {/* Downed / Escaped / Disconnected overlays */}
+      {/* Downed / Escaped overlays */}
       {p.downed && (
         <div className="absolute inset-0 bg-red-950/60 flex flex-col items-center justify-center p-4 text-center">
           <ShieldAlert className="w-8 h-8 text-red-400 mb-1" />
@@ -168,7 +171,7 @@ const PlayerViewportHud: React.FC<{
         )}
       </div>
 
-      {/* Bottom-Left: HP & Flashlight Charge */}
+      {/* Bottom-Left: HP & Flashlight Battery / Ownership */}
       <div
         className={`absolute bottom-2 left-2 bg-[#070b11]/88 border border-slate-700/75 ${
           compact ? 'p-1.5 w-36' : 'p-2.5 w-48'
@@ -195,10 +198,20 @@ const PlayerViewportHud: React.FC<{
             {p.flashlightCharge > 100 ? (
               <BatteryCharging className="w-3.5 h-3.5 text-yellow-300" />
             ) : (
-              <Flashlight className="w-3 h-3 text-yellow-400" />
+              <Flashlight
+                className={`w-3 h-3 ${hasTorch ? 'text-yellow-400' : 'text-slate-600'}`}
+              />
             )}
-            <span className={p.flashlightOn ? 'text-yellow-300' : 'text-slate-500'}>
-              {p.flashlightOn ? 'ON' : 'OFF'}
+            <span
+              className={
+                !hasTorch
+                  ? 'text-slate-500'
+                  : torchLit
+                    ? 'text-yellow-300 font-bold'
+                    : 'text-slate-400'
+              }
+            >
+              {!hasTorch ? 'NO TORCH' : torchLit ? 'ON' : 'OFF'}
             </span>
           </span>
           <span
@@ -207,7 +220,9 @@ const PlayerViewportHud: React.FC<{
                 ? 'text-cyan-300'
                 : p.flashlightCharge < 20
                   ? 'text-red-400'
-                  : 'text-yellow-300'
+                  : hasTorch
+                    ? 'text-yellow-300'
+                    : 'text-slate-400'
             }`}
           >
             {p.flashlightCharge}%
@@ -215,78 +230,115 @@ const PlayerViewportHud: React.FC<{
         </div>
       </div>
 
-      {/* Bottom-Right: Weapon, Ammo, 3-Slot Inventory & Adaptive Control Hint */}
+      {/* Bottom-Right: Active Item Readout, 4-Slot Flexible Inventory & Adaptive Control Hint */}
       <div
         className={`absolute bottom-2 right-2 bg-[#070b11]/88 border border-slate-700/75 flex flex-col gap-1.5 ${
           compact ? 'p-1.5' : 'p-2'
         }`}
       >
         <div className="flex items-baseline justify-between gap-3 font-mono">
-          <span className="text-[11px] font-bold text-slate-200 tracking-wider">
-            {spec.name}{' '}
-            <span className="text-[9px] text-slate-400 font-normal">{spec.damage}D</span>
-          </span>
-          <span className="text-xs font-bold tabular-nums text-amber-300">
-            {p.magAmmo[p.weapon]}
-            <span className="text-slate-400 font-normal">/{p.reserveAmmo}</span>
-          </span>
+          {p.activeItemType === 'gun' ? (
+            <>
+              <span className="text-[11px] font-bold text-slate-200 tracking-wider">
+                {spec.name}{' '}
+                <span className="text-[9px] text-slate-400 font-normal">{spec.damage}D</span>
+              </span>
+              <span className="text-xs font-bold tabular-nums text-amber-300">
+                {p.magAmmo[p.weapon]}
+                <span className="text-slate-400 font-normal">/{p.reserveAmmo}</span>
+              </span>
+            </>
+          ) : p.activeItemType === 'flashlight' ? (
+            <>
+              <span className="text-[11px] font-bold text-yellow-300 tracking-wider">
+                FLASHLIGHT
+              </span>
+              <span
+                className={`text-[10px] font-bold tabular-nums ${
+                  torchLit ? 'text-yellow-300' : 'text-slate-400'
+                }`}
+              >
+                {torchLit ? `ON · ${p.flashlightCharge}%` : `OFF · ${p.flashlightCharge}%`}
+              </span>
+            </>
+          ) : p.activeItemType === 'bandage' ? (
+            <>
+              <span className="text-[11px] font-bold text-rose-400 tracking-wider">
+                BANDAGE ×{activeItem?.count ?? 0}
+              </span>
+              <span className="text-[9px] text-slate-400">HEAL +40 / REV +15</span>
+            </>
+          ) : p.activeItemType === 'medkit' ? (
+            <>
+              <span className="text-[11px] font-bold text-emerald-400 tracking-wider">
+                MEDKIT ×{activeItem?.count ?? 0}
+              </span>
+              <span className="text-[9px] text-slate-400">HEAL +95 / REV +40</span>
+            </>
+          ) : (
+            <>
+              <span className="text-[11px] font-bold text-slate-500 tracking-wider">
+                EMPTY HAND
+              </span>
+              <span className="text-[10px] text-slate-400 tabular-nums">
+                AMMO {p.reserveAmmo}
+              </span>
+            </>
+          )}
         </div>
 
-        <div className="grid grid-cols-3 gap-1">
-          {/* Slot 0: Gun (1 space) */}
-          <div
-            className={`min-w-[54px] h-9 px-1 flex flex-col items-center justify-center border font-mono leading-tight ${
-              p.activeSlot === 0
-                ? 'border-sky-400 bg-sky-950/60'
-                : 'border-slate-700/80 bg-[#0c1118]'
-            }`}
-          >
-            <span className="text-[8px] text-slate-400">1·GUN</span>
-            <span className="text-[9px] font-bold text-amber-300">{spec.name}</span>
-          </div>
+        <div className="grid grid-cols-4 gap-1">
+          {p.slots.map((slotItem, idx) => {
+            const isSelected = p.activeSlot === idx;
+            return (
+              <div
+                key={idx}
+                className={`${compact ? 'min-w-[44px] h-8' : 'min-w-[54px] h-10'} px-1 flex flex-col items-center justify-center border font-mono leading-tight ${
+                  isSelected
+                    ? 'border-sky-400 bg-sky-950/65'
+                    : 'border-slate-700/80 bg-[#0c1118]'
+                }`}
+              >
+                <span
+                  className={`text-[8px] ${
+                    isSelected ? 'text-sky-300 font-bold' : 'text-slate-500'
+                  }`}
+                >
+                  {idx + 1}
+                </span>
 
-          {/* Slot 1: Flashlight (1 space) */}
-          <div
-            className={`min-w-[54px] h-9 px-1 flex flex-col items-center justify-center border font-mono leading-tight ${
-              p.activeSlot === 1
-                ? 'border-sky-400 bg-sky-950/60'
-                : 'border-slate-700/80 bg-[#0c1118]'
-            }`}
-          >
-            <span className="text-[8px] text-slate-400">2·LIGHT</span>
-            <span
-              className={`text-[9px] font-bold ${
-                p.flashlightOn ? 'text-yellow-300' : 'text-slate-500'
-              }`}
-            >
-              {p.flashlightOn ? `${p.flashlightCharge}%` : 'OFF'}
-            </span>
-          </div>
-
-          {/* Slot 2: Stacked Medkit & Bandages (1 space) */}
-          <div
-            className={`min-w-[58px] h-9 px-1 flex flex-col items-center justify-center border font-mono leading-tight ${
-              p.activeSlot === 2
-                ? 'border-sky-400 bg-sky-950/60'
-                : 'border-slate-700/80 bg-[#0c1118]'
-            }`}
-          >
-            <span className="text-[8px] text-slate-400">3·MEDS</span>
-            {p.medkits + p.bandages > 0 ? (
-              <div className="flex items-center gap-1 text-[9px] font-bold">
-                {p.medkits > 0 && <span className="text-emerald-400">M×{p.medkits}</span>}
-                {p.bandages > 0 && <span className="text-rose-400">B×{p.bandages}</span>}
+                {slotItem === null ? (
+                  <span className="text-[8px] text-slate-600">—</span>
+                ) : slotItem.type === 'gun' ? (
+                  <span className="text-[9px] font-bold text-amber-300 truncate max-w-full">
+                    {spec.name}
+                  </span>
+                ) : slotItem.type === 'flashlight' ? (
+                  <span
+                    className={`text-[9px] font-bold ${
+                      torchLit && isSelected ? 'text-yellow-300' : 'text-yellow-200/80'
+                    }`}
+                  >
+                    TORCH
+                  </span>
+                ) : slotItem.type === 'bandage' ? (
+                  <span className="text-[9px] font-bold text-rose-400">
+                    B×{slotItem.count}
+                  </span>
+                ) : (
+                  <span className="text-[9px] font-bold text-emerald-400">
+                    M×{slotItem.count}
+                  </span>
+                )}
               </div>
-            ) : (
-              <span className="text-[9px] text-slate-600">EMPTY</span>
-            )}
-          </div>
+            );
+          })}
         </div>
 
         <div className="text-[9px] font-mono text-slate-400 tracking-wider text-right">
           {compact
-            ? `${hints.shoot} SHOOT · ${hints.interact} ACT · ${hints.flashlight} LIGHT`
-            : `${hints.shoot} SHOOT · ${hints.aim} AIM · ${hints.reload} RLD · ${hints.weapon} WPN · ${hints.slot}/${hints.useItem} SLOT · ${hints.flashlight} LIGHT`}
+            ? `${hints.shoot} USE · ${hints.interact} ACT · ${hints.slot} SLOT · ${hints.swapSlot} SWAP`
+            : `${hints.shoot} USE · ${hints.aim} AIM · ${hints.reload} RLD · ${hints.weapon} WPN · ${hints.slot} SLOT · ${hints.swapSlot} SWAP · ${hints.flashlight} LIGHT`}
         </div>
       </div>
     </div>

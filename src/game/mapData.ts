@@ -88,6 +88,7 @@ const RANDOM_LOOT_POOL: (SupplyType | null)[] = [
   'ammo_pickup',
   'shared_ammo',
   'medkit',
+  'flashlight',
   null,
   'battery',
   'ammo_pickup',
@@ -156,19 +157,23 @@ export function generateDrawerPlacements(): DrawerPlacement[] {
     { id: 'dr_cry_3', col: 14, row: 30, offsetX: 0, offsetZ: 0.25, rotY: Math.PI },
   ];
 
-  // Guarantee essential supplies in fixed critical drawers, randomize the rest
+  // Guarantee essential supplies (including Flashlights across key areas) in fixed drawers
   const fixedLoot: Record<string, SupplyType | null> = {
     dr_cry_1: 'bandage',
-    dr_cry_2: 'battery',
+    dr_cry_2: 'flashlight',
     dr_cry_3: 'ammo_pickup',
+    dr_med_1: 'flashlight',
     dr_med_2: 'medkit',
     dr_med_3: 'bandage',
     dr_sec_1: 'shared_ammo',
     dr_sec_2: 'medkit',
     dr_sec_3: 'ammo_pickup',
     dr_brg_1: 'battery',
+    dr_brg_2: 'flashlight',
+    dr_sto_n1: 'flashlight',
     dr_rea_1: 'battery',
     dr_crg_5: 'shared_ammo',
+    dr_bed_1: 'flashlight',
     dr_bed_7: 'medkit',
   };
 
@@ -182,7 +187,7 @@ export function generateDrawerPlacements(): DrawerPlacement[] {
 }
 
 export const WORLD_SUPPLIES: WorldSupplyPlacement[] = [
-  { id: 'ws_1', col: 12, row: 26, offsetX: 0, offsetZ: 0, loot: 'battery' },
+  { id: 'ws_1', col: 12, row: 26, offsetX: 0, offsetZ: 0, loot: 'flashlight' },
   { id: 'ws_2', col: 16, row: 26, offsetX: 0, offsetZ: 0, loot: 'shared_ammo' },
   { id: 'ws_3', col: 6, row: 15, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
   { id: 'ws_4', col: 20, row: 15, offsetX: 0, offsetZ: 0, loot: 'bandage' },
@@ -190,7 +195,7 @@ export const WORLD_SUPPLIES: WorldSupplyPlacement[] = [
   { id: 'ws_6', col: 25, row: 5, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
   { id: 'ws_7', col: 4, row: 21, offsetX: 0, offsetZ: 0, loot: 'shared_ammo' },
   { id: 'ws_8', col: 25, row: 25, offsetX: 0, offsetZ: 0, loot: 'medkit' },
-  { id: 'ws_9', col: 4, row: 6, offsetX: 0, offsetZ: 0, loot: 'battery' },
+  { id: 'ws_9', col: 4, row: 6, offsetX: 0, offsetZ: 0, loot: 'flashlight' },
   { id: 'ws_10', col: 29, row: 16, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
   { id: 'ws_11', col: 3, row: 2, offsetX: 0, offsetZ: 0, loot: 'medkit' },
   { id: 'ws_12', col: 12, row: 1, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
@@ -198,12 +203,12 @@ export const WORLD_SUPPLIES: WorldSupplyPlacement[] = [
   { id: 'ws_14', col: 2, row: 10, offsetX: 0, offsetZ: 0, loot: 'bandage' },
   { id: 'ws_15', col: 12, row: 14, offsetX: 0, offsetZ: 0, loot: 'shared_ammo' },
   { id: 'ws_16', col: 14, row: 17, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
-  { id: 'ws_17', col: 14, row: 22, offsetX: 0, offsetZ: 0, loot: 'battery' },
+  { id: 'ws_17', col: 14, row: 22, offsetX: 0, offsetZ: 0, loot: 'flashlight' },
   { id: 'ws_18', col: 3, row: 25, offsetX: 0, offsetZ: 0, loot: 'bandage' },
   { id: 'ws_19', col: 29, row: 23, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
-  { id: 'ws_20', col: 26, row: 27, offsetX: 0, offsetZ: 0, loot: 'battery' },
+  { id: 'ws_20', col: 26, row: 27, offsetX: 0, offsetZ: 0, loot: 'flashlight' },
   { id: 'ws_21', col: 27, row: 11, offsetX: 0, offsetZ: 0, loot: 'bandage' },
-  { id: 'ws_22', col: 16, row: 29, offsetX: 0, offsetZ: 0, loot: 'ammo_pickup' },
+  { id: 'ws_22', col: 16, row: 29, offsetX: 0, offsetZ: 0, loot: 'battery' },
 ];
 
 export const EMERGENCY_LIGHTS: LightPlacement[] = [

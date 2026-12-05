@@ -16,9 +16,12 @@ import {
   worldToCell,
 } from './mapData';
 import {
+  FlashlightViewmodelRig,
   KeyEnemyRig,
   PlayerAvatarRig,
   WeaponViewmodelRig,
+  createConsumableViewmodel,
+  createFlashlightViewmodel,
   createKeyEnemyModel,
   createPlayerAvatar,
   createWeaponViewmodel,
@@ -31,9 +34,12 @@ import {
   GamePhase,
   GameSettings,
   INITIAL_FLASHLIGHT_CHARGE,
+  INVENTORY_SLOT_COUNT,
   InputDeviceType,
+  InventorySlotItem,
   KEY_MAX_HP,
   MAX_FLASHLIGHT_CHARGE,
+  MAX_ITEM_STACK,
   MAX_PLAYER_HP,
   MenuNavEvent,
   PlayerCount,
@@ -84,9 +90,8 @@ interface PlayerEntity {
   fireCooldown: number;
   reloading: boolean;
   reloadTimer: number;
-  medkits: number;
-  bandages: number;
-  activeSlot: number; // 0 = Gun, 1 = Flashlight, 2 = Medkit/Bandage Stack
+  slots: (InventorySlotItem | null)[];
+  activeSlot: number; // 0..3
   prompt: string | null;
   toast: string | null;
   toastTimer: number;
@@ -99,10 +104,14 @@ interface PlayerEntity {
   kills: number;
   camera: THREE.PerspectiveCamera;
   flashlight: THREE.SpotLight;
+  flashlightFill: THREE.SpotLight;
   flashlightTarget: THREE.Object3D;
   bounceLight: THREE.PointLight;
   viewmodelRoot: THREE.Group;
   viewmodels: Record<WeaponId, WeaponViewmodelRig>;
+  flashlightViewmodel: FlashlightViewmodelRig;
+  bandageViewmodel: THREE.Group;
+  medkitViewmodel: THREE.Group;
   avatar: PlayerAvatarRig;
 }
 
@@ -375,6 +384,7 @@ export class JupiterGameEngine {
     for (const p of this.players) {
       this.scene.remove(p.camera);
       this.scene.remove(p.flashlight);
+      this.scene.remove(p.flashlightFill);
       this.scene.remove(p.flashlightTarget);
       this.scene.remove(p.bounceLight);
       this.scene.remove(p.avatar.group);
@@ -438,22 +448,39 @@ export class JupiterGameEngine {
       viewmodels[wid].group.visible = wid === 'pistol';
       viewmodelRoot.add(viewmodels[wid].group);
     });
+
+    const flashlightViewmodel = createFlashlightViewmodel();
+    flashlightViewmodel.group.visible = false;
+    viewmodelRoot.add(flashlightViewmodel.group);
+
+    const bandageViewmodel = createConsumableViewmodel('bandage');
+    bandageViewmodel.visible = false;
+    viewmodelRoot.add(bandageViewmodel);
+
+    const medkitViewmodel = createConsumableViewmodel('medkit');
+    medkitViewmodel.visible = false;
+    viewmodelRoot.add(medkitViewmodel);
+
     camera.add(viewmodelRoot);
 
-    const flashlight = new THREE.SpotLight(0xfff4e0, 22.0, 27, Math.PI / 5.4, 0.5, 1.4);
+    const flashlight = new THREE.SpotLight(0xfff5e4, 0, 42, Math.PI / 4.1, 0.62, 1.15);
     flashlight.castShadow = !this.isSoftwareGl;
     flashlight.shadow.mapSize.width = 512;
     flashlight.shadow.mapSize.height = 512;
     flashlight.shadow.camera.near = 0.25;
-    flashlight.shadow.camera.far = 27;
+    flashlight.shadow.camera.far = 42;
     flashlight.shadow.bias = -0.0005;
+
+    const flashlightFill = new THREE.SpotLight(0xe6f2ff, 0, 22, Math.PI / 2.6, 0.85, 1.25);
 
     const flashlightTarget = new THREE.Object3D();
     this.scene.add(flashlight);
+    this.scene.add(flashlightFill);
     this.scene.add(flashlightTarget);
     flashlight.target = flashlightTarget;
+    flashlightFill.target = flashlightTarget;
 
-    const bounceLight = new THREE.PointLight(0xfff1d6, 2.4, 8.5, 2.0);
+    const bounceLight = new THREE.PointLight(0xfff4df, 0, 15.5, 1.35);
     this.scene.add(bounceLight);
 
     const avatar = createPlayerAvatar(color, this.textures.contactShadow);
@@ -475,7 +502,7 @@ export class JupiterGameEngine {
       downed: false,
       escaped: false,
       aiming: false,
-      flashlightOn: true,
+      flashlightOn: false,
       flashlightCharge: INITIAL_FLASHLIGHT_CHARGE,
       weapon: 'pistol',
       magAmmo: {
@@ -487,12 +514,11 @@ export class JupiterGameEngine {
       fireCooldown: 0,
       reloading: false,
       reloadTimer: 0,
-      medkits: 0,
-      bandages: 0,
+      slots: [{ type: 'gun', count: 1 }, null, null, null],
       activeSlot: 0,
       prompt: null,
-      toast: midGameDropIn ? `P${slotIdx + 1} JOINED CREW!` : null,
-      toastTimer: midGameDropIn ? 2.6 : 0,
+      toast: midGameDropIn ? `P${slotIdx + 1} JOINED CREW!` : 'FIND A FLASHLIGHT IN CRYO BAY',
+      toastTimer: 3.0,
       damageFlash: 0,
       hitmarker: 0,
       recoilOffset: 0,
@@ -502,10 +528,14 @@ export class JupiterGameEngine {
       kills: 0,
       camera,
       flashlight,
+      flashlightFill,
       flashlightTarget,
       bounceLight,
       viewmodelRoot,
       viewmodels,
+      flashlightViewmodel,
+      bandageViewmodel,
+      medkitViewmodel,
       avatar,
     });
   }
@@ -581,18 +611,70 @@ export class JupiterGameEngine {
     this.particles.push({ mesh, velocities: vel, life: 0.42, maxLife: 0.42 });
   }
 
+  private isHoldingFlashlightLit(p: PlayerEntity): boolean {
+    const held = p.slots[p.activeSlot];
+    return Boolean(
+      !p.downed &&
+        !p.escaped &&
+        held?.type === 'flashlight' &&
+        p.flashlightOn &&
+        p.flashlightCharge > 0
+    );
+  }
+
+  private selectSlot(p: PlayerEntity, nextSlot: number): void {
+    const idx = ((nextSlot % INVENTORY_SLOT_COUNT) + INVENTORY_SLOT_COUNT) % INVENTORY_SLOT_COUNT;
+    if (p.activeSlot === idx) return;
+    p.activeSlot = idx;
+    const held = p.slots[p.activeSlot];
+    if (held?.type !== 'gun') {
+      p.reloading = false;
+      p.reloadTimer = 0;
+      p.aiming = false;
+    }
+    if (held?.type === 'flashlight') {
+      p.flashlightOn = p.flashlightCharge > 0;
+      soundEngine.playFlashlightClick(p.flashlightOn);
+    }
+  }
+
+  private swapSlotItems(p: PlayerEntity, targetSlot: number): void {
+    const targetIdx =
+      ((targetSlot % INVENTORY_SLOT_COUNT) + INVENTORY_SLOT_COUNT) % INVENTORY_SLOT_COUNT;
+    if (targetIdx === p.activeSlot) return;
+    const tmp = p.slots[p.activeSlot];
+    p.slots[p.activeSlot] = p.slots[targetIdx];
+    p.slots[targetIdx] = tmp;
+    this.selectSlot(p, targetIdx);
+    this.showToast(p, `SLOT ${targetIdx + 1}`);
+  }
+
   private switchWeapon(p: PlayerEntity, next: WeaponId): void {
+    if (p.slots[p.activeSlot]?.type !== 'gun') {
+      const gunIdx = p.slots.findIndex((s) => s?.type === 'gun');
+      if (gunIdx === -1) {
+        this.showToast(p, 'NO GUN IN INVENTORY');
+        return;
+      }
+      this.selectSlot(p, gunIdx);
+    }
     if (p.weapon === next) return;
     p.weapon = next;
     p.reloading = false;
     p.reloadTimer = 0;
-    WEAPON_ORDER.forEach((w) => {
-      p.viewmodels[w].group.visible = w === next;
-    });
     this.showToast(p, `${WEAPON_SPECS[next].name} (${WEAPON_SPECS[next].damage} DMG)`);
   }
 
   private cycleWeapon(p: PlayerEntity, dir = 1): void {
+    if (p.slots[p.activeSlot]?.type !== 'gun') {
+      const gunIdx = p.slots.findIndex((s) => s?.type === 'gun');
+      if (gunIdx === -1) {
+        this.showToast(p, 'NO GUN IN INVENTORY');
+        return;
+      }
+      this.selectSlot(p, gunIdx);
+      return;
+    }
     const idx = WEAPON_ORDER.indexOf(p.weapon);
     const nextIdx = (idx + dir + WEAPON_ORDER.length) % WEAPON_ORDER.length;
     this.switchWeapon(p, WEAPON_ORDER[nextIdx]);
@@ -600,6 +682,17 @@ export class JupiterGameEngine {
 
   private toggleFlashlight(p: PlayerEntity): void {
     if (p.downed || p.escaped) return;
+    const held = p.slots[p.activeSlot];
+    if (held?.type !== 'flashlight') {
+      const flIdx = p.slots.findIndex((s) => s?.type === 'flashlight');
+      if (flIdx === -1) {
+        this.showToast(p, 'NO FLASHLIGHT FOUND — SEARCH SHIP');
+        soundEngine.playFlashlightClick(false);
+        return;
+      }
+      this.selectSlot(p, flIdx);
+      return;
+    }
     if (!p.flashlightOn && p.flashlightCharge <= 0) {
       this.showToast(p, 'BATTERY DEPLETED');
       soundEngine.playFlashlightClick(false);
@@ -615,6 +708,7 @@ export class JupiterGameEngine {
   }
 
   private startReload(p: PlayerEntity): void {
+    if (p.slots[p.activeSlot]?.type !== 'gun') return;
     const spec = WEAPON_SPECS[p.weapon];
     if (p.reloading) return;
     if (p.magAmmo[p.weapon] >= spec.magSize) return;
@@ -628,6 +722,7 @@ export class JupiterGameEngine {
   }
 
   private fireWeapon(p: PlayerEntity): void {
+    if (p.slots[p.activeSlot]?.type !== 'gun') return;
     const spec = WEAPON_SPECS[p.weapon];
     if (p.reloading || p.fireCooldown > 0) return;
     if (p.magAmmo[p.weapon] <= 0) {
@@ -766,55 +861,73 @@ export class JupiterGameEngine {
       return true;
     }
 
-    // Medkits and Bandages stack together inside Inventory Slot 3 (index 2)
-    if (item === 'medkit') {
-      p.medkits += 1;
-      p.activeSlot = 2;
+    // Flashlight takes 1 dedicated slot (anywhere in 0..3)
+    if (item === 'flashlight') {
+      const targetIdx =
+        p.slots[p.activeSlot] === null
+          ? p.activeSlot
+          : p.slots.findIndex((s) => s === null);
+      if (targetIdx === -1) {
+        this.showToast(p, 'INVENTORY FULL (4/4 SLOTS)');
+        return false;
+      }
+      p.slots[targetIdx] = { type: 'flashlight', count: 1 };
       soundEngine.playPickup('supply');
-      this.showToast(p, `MEDKIT STACKED (MED×${p.medkits} · BND×${p.bandages})`);
+      if (targetIdx === p.activeSlot) {
+        p.flashlightOn = p.flashlightCharge > 0;
+        this.showToast(p, 'FLASHLIGHT EQUIPPED');
+      } else {
+        this.showToast(p, `FLASHLIGHT IN SLOT ${targetIdx + 1}`);
+      }
       return true;
     }
 
-    if (item === 'bandage') {
-      p.bandages += 1;
-      p.activeSlot = 2;
+    // Bandages & Medkits are completely separate items, each stacking 1-64 in 1 slot
+    if (item === 'bandage' || item === 'medkit') {
+      const existingIdx = p.slots.findIndex(
+        (s) => s?.type === item && s.count < MAX_ITEM_STACK
+      );
+      if (existingIdx !== -1) {
+        const slotItem = p.slots[existingIdx]!;
+        slotItem.count += 1;
+        soundEngine.playPickup('supply');
+        this.showToast(
+          p,
+          `${SUPPLY_META[item].label} ×${slotItem.count} (SLOT ${existingIdx + 1})`
+        );
+        return true;
+      }
+
+      const emptyIdx =
+        p.slots[p.activeSlot] === null
+          ? p.activeSlot
+          : p.slots.findIndex((s) => s === null);
+      if (emptyIdx === -1) {
+        this.showToast(p, 'INVENTORY FULL (4/4 SLOTS)');
+        return false;
+      }
+      p.slots[emptyIdx] = { type: item, count: 1 };
       soundEngine.playPickup('supply');
-      this.showToast(p, `BANDAGE STACKED (MED×${p.medkits} · BND×${p.bandages})`);
+      this.showToast(p, `${SUPPLY_META[item].label} ×1 (SLOT ${emptyIdx + 1})`);
       return true;
     }
 
     return false;
   }
 
-  private useInventorySlot(p: PlayerEntity): void {
-    if (p.downed || p.escaped) return;
+  private useSelectedConsumable(p: PlayerEntity): void {
+    const selected = p.slots[p.activeSlot];
+    if (!selected || (selected.type !== 'bandage' && selected.type !== 'medkit')) return;
 
-    // Slot 0: Gun (1 inventory space) — cycle weapon
-    if (p.activeSlot === 0) {
-      this.cycleWeapon(p, 1);
-      return;
-    }
-
-    // Slot 1: Flashlight (1 inventory space) — toggle beam
-    if (p.activeSlot === 1) {
-      this.toggleFlashlight(p);
-      return;
-    }
-
-    // Slot 2: Stacked Medkit / Bandage (1 inventory space)
-    if (p.medkits <= 0 && p.bandages <= 0) {
-      this.showToast(p, 'NO MEDS IN STACK');
-      return;
-    }
-
+    const itemType = selected.type;
     const downedMate = this.findNearestDownedTeammate(p, 2.5);
     if (downedMate) {
-      const useMedkit = p.medkits > 0;
-      if (useMedkit) p.medkits -= 1;
-      else p.bandages -= 1;
-      const reviveHp = useMedkit ? SUPPLY_VALUES.MEDKIT_REVIVE : SUPPLY_VALUES.BANDAGE_REVIVE;
+      const reviveHp =
+        itemType === 'medkit' ? SUPPLY_VALUES.MEDKIT_REVIVE : SUPPLY_VALUES.BANDAGE_REVIVE;
       downedMate.downed = false;
       downedMate.hp = reviveHp;
+      selected.count -= 1;
+      if (selected.count <= 0) p.slots[p.activeSlot] = null;
       soundEngine.playPickup('heal');
       this.showToast(p, `REVIVED ${downedMate.label} (+${reviveHp} HP)`);
       this.showToast(downedMate, `REVIVED BY ${p.label} (${reviveHp} HP)`);
@@ -826,18 +939,37 @@ export class JupiterGameEngine {
       return;
     }
 
-    const missingHp = MAX_PLAYER_HP - p.hp;
-    const useMedkit = p.medkits > 0 && (missingHp > 55 || p.bandages === 0);
-    if (useMedkit) p.medkits -= 1;
-    else p.bandages -= 1;
-    const healAmount = useMedkit ? SUPPLY_VALUES.MEDKIT_HEAL : SUPPLY_VALUES.BANDAGE_HEAL;
+    const healAmount =
+      itemType === 'medkit' ? SUPPLY_VALUES.MEDKIT_HEAL : SUPPLY_VALUES.BANDAGE_HEAL;
     const prevHp = p.hp;
     p.hp = Math.min(MAX_PLAYER_HP, p.hp + healAmount);
+    selected.count -= 1;
+    if (selected.count <= 0) p.slots[p.activeSlot] = null;
     soundEngine.playPickup('heal');
-    this.showToast(
-      p,
-      `+${p.hp - prevHp} HP (${useMedkit ? 'MEDKIT' : 'BANDAGE'} · ${p.medkits + p.bandages} LEFT)`
-    );
+    this.showToast(p, `+${p.hp - prevHp} HP (${SUPPLY_META[itemType].label})`);
+  }
+
+  private useInventorySlot(p: PlayerEntity): void {
+    if (p.downed || p.escaped) return;
+    const selected = p.slots[p.activeSlot];
+    if (!selected) {
+      this.showToast(p, 'SLOT EMPTY');
+      return;
+    }
+
+    if (selected.type === 'gun') {
+      this.cycleWeapon(p, 1);
+      return;
+    }
+
+    if (selected.type === 'flashlight') {
+      this.toggleFlashlight(p);
+      return;
+    }
+
+    if (selected.type === 'bandage' || selected.type === 'medkit') {
+      this.useSelectedConsumable(p);
+    }
   }
 
   private findNearestDownedTeammate(p: PlayerEntity, maxDist: number): PlayerEntity | null {
@@ -866,28 +998,25 @@ export class JupiterGameEngine {
     const devType = this.getSlotDeviceType(p.id);
     const hintKey = getControlHintsForDevice(devType, this.settings.keybinds).interact;
 
-    // 1. Check downed teammate revival
+    // 1. Check downed teammate revival (requires Bandage or Medkit to be SELECTED!)
     const downedMate = this.findNearestDownedTeammate(p, 2.5);
     if (downedMate) {
-      const hasMed = p.medkits > 0;
-      const hasBand = p.bandages > 0;
-      if (hasMed || hasBand) {
-        const useType: SupplyType = hasMed ? 'medkit' : 'bandage';
+      const selected = p.slots[p.activeSlot];
+      if (selected && (selected.type === 'medkit' || selected.type === 'bandage')) {
         const revHp =
-          useType === 'medkit' ? SUPPLY_VALUES.MEDKIT_REVIVE : SUPPLY_VALUES.BANDAGE_REVIVE;
-        p.prompt = `[${hintKey}] REVIVE ${downedMate.label} (${SUPPLY_META[useType].label} +${revHp} HP)`;
+          selected.type === 'medkit'
+            ? SUPPLY_VALUES.MEDKIT_REVIVE
+            : SUPPLY_VALUES.BANDAGE_REVIVE;
+        p.prompt = `[${hintKey}] REVIVE ${downedMate.label} (${SUPPLY_META[selected.type].label} +${revHp} HP)`;
         if (interactPressed) {
-          if (hasMed) p.medkits -= 1;
-          else p.bandages -= 1;
-          downedMate.downed = false;
-          downedMate.hp = revHp;
-          soundEngine.playPickup('heal');
-          this.showToast(p, `REVIVED ${downedMate.label}`);
-          this.showToast(downedMate, `REVIVED (+${revHp} HP)`);
+          this.useSelectedConsumable(p);
         }
         return;
       }
-      p.prompt = `${downedMate.label} DOWNED — NEED BANDAGE OR MEDKIT`;
+      const ownsMed = p.slots.some((s) => s?.type === 'medkit' || s?.type === 'bandage');
+      p.prompt = ownsMed
+        ? `SELECT BANDAGE OR MEDKIT TO REVIVE ${downedMate.label}`
+        : `${downedMate.label} DOWNED — NEED BANDAGE OR MEDKIT`;
     }
 
     // 2. Security Override Terminal
@@ -1007,8 +1136,22 @@ export class JupiterGameEngine {
         p.yaw += input.lookYawDelta;
         p.pitch = THREE.MathUtils.clamp(p.pitch + input.lookPitchDelta, -1.15, 1.15);
 
-        // Aim Down Sights (RMB / LT)
-        p.aiming = input.aimHeld;
+        // Slot selection & item swapping (1-4 / Q / Wheel / LB-RB / G / Shift+1-4)
+        if (input.swapTargetSlot !== null) {
+          this.swapSlotItems(p, input.swapTargetSlot);
+        } else if (input.swapSlotJust) {
+          this.swapSlotItems(p, p.activeSlot + 1);
+        } else if (input.directSlotIndex !== null) {
+          this.selectSlot(p, input.directSlotIndex);
+        } else if (input.cycleSlotJust !== 0) {
+          this.selectSlot(p, p.activeSlot + input.cycleSlotJust);
+        }
+
+        const heldItem = p.slots[p.activeSlot];
+        const holdingGun = heldItem?.type === 'gun';
+
+        // Aim Down Sights (RMB / LT) ONLY works when Gun slot is selected
+        p.aiming = holdingGun && input.aimHeld;
         const targetFov = p.aiming ? Math.max(48, this.settings.fov - 12) : this.settings.fov;
         if (Math.abs(p.camera.fov - targetFov) > 0.1) {
           p.camera.fov = THREE.MathUtils.damp(p.camera.fov, targetFov, 14, dt);
@@ -1064,8 +1207,8 @@ export class JupiterGameEngine {
           }
         }
 
-        // Flashlight drain
-        if (p.flashlightOn) {
+        // Flashlight drains ONLY while actively holding & shining a flashlight
+        if (heldItem?.type === 'flashlight' && p.flashlightOn) {
           p.flashlightCharge = Math.max(0, p.flashlightCharge - FLASHLIGHT_DRAIN_PER_SEC * dt);
           if (p.flashlightCharge <= 0) {
             p.flashlightOn = false;
@@ -1074,24 +1217,24 @@ export class JupiterGameEngine {
           }
         }
 
-        // Independent weapon & inventory actions
+        // Independent item / weapon actions strictly bound to selected slot
         if (input.flashlightJust) this.toggleFlashlight(p);
-        if (input.reloadJust) this.startReload(p);
-        if (input.directWeaponIndex !== null) {
-          this.switchWeapon(p, WEAPON_ORDER[input.directWeaponIndex]);
-        } else if (input.cycleWeaponJust) {
-          this.cycleWeapon(p, 1);
-        }
-        if (input.cycleSlotJust !== 0) {
-          p.activeSlot = (p.activeSlot + input.cycleSlotJust + 3) % 3;
-        }
+        if (input.reloadJust && holdingGun) this.startReload(p);
+        if (input.cycleWeaponJust) this.cycleWeapon(p, 1);
         if (input.useItemJust) this.useInventorySlot(p);
 
         this.updatePlayerInteraction(p, input.interactJust);
 
-        const spec = WEAPON_SPECS[p.weapon];
-        if (spec.automatic ? input.fireHeld : input.fireJust) {
-          this.fireWeapon(p);
+        const activeNow = p.slots[p.activeSlot];
+        if (activeNow?.type === 'gun') {
+          const spec = WEAPON_SPECS[p.weapon];
+          if (spec.automatic ? input.fireHeld : input.fireJust) {
+            this.fireWeapon(p);
+          }
+        } else if (activeNow?.type === 'flashlight') {
+          if (input.fireJust) this.toggleFlashlight(p);
+        } else if (activeNow?.type === 'bandage' || activeNow?.type === 'medkit') {
+          if (input.fireJust) this.useSelectedConsumable(p);
         }
 
         if (this.exitUnlocked && isExitZone(p.x, p.z)) {
@@ -1123,7 +1266,20 @@ export class JupiterGameEngine {
       p.camera.rotation.x = p.downed ? -0.35 : p.pitch + p.recoilOffset * 0.45;
       p.camera.rotation.z = p.downed ? 0.42 : 0;
 
-      // Sync Viewmodel (ADS pulls slightly toward center)
+      // Sync Viewmodel strictly to currently selected slot item
+      const activeSlotItem = p.slots[p.activeSlot];
+      const activeType = activeSlotItem?.type ?? null;
+      const litFlashlight = this.isHoldingFlashlightLit(p);
+
+      WEAPON_ORDER.forEach((w) => {
+        p.viewmodels[w].group.visible = activeType === 'gun' && p.weapon === w;
+      });
+      p.flashlightViewmodel.group.visible = activeType === 'flashlight';
+      p.flashlightViewmodel.beamCone.visible = litFlashlight;
+      p.flashlightViewmodel.lensMat.emissiveIntensity = litFlashlight ? 2.2 : 0.08;
+      p.bandageViewmodel.visible = activeType === 'bandage';
+      p.medkitViewmodel.visible = activeType === 'medkit';
+
       const reloadDrop = p.reloading
         ? Math.sin((p.reloadTimer / WEAPON_SPECS[p.weapon].reloadTime) * Math.PI) * 0.16
         : 0;
@@ -1136,36 +1292,42 @@ export class JupiterGameEngine {
       );
       p.viewmodelRoot.rotation.x = p.recoilOffset * 1.4 - reloadDrop * 2.2;
       const activeVm = p.viewmodels[p.weapon];
-      activeVm.muzzleFlash.visible = p.muzzleFlashTimer > 0;
+      activeVm.muzzleFlash.visible = activeType === 'gun' && p.muzzleFlashTimer > 0;
       activeVm.muzzleFlash.rotation.z += 0.8;
 
-      // Flashlight orientation + Wall occlusion
-      if (p.flashlightOn && !p.downed && !p.escaped) {
+      // High-visibility directional Flashlight beam (active ONLY when Flashlight slot is held & ON)
+      if (litFlashlight) {
         const lowFlicker =
-          p.flashlightCharge < 15 && Math.sin(this.elapsedSeconds * 31 + p.id) > 0.72 ? 0.25 : 1.0;
-        p.flashlight.intensity = 22.0 * lowFlicker;
+          p.flashlightCharge < 15 && Math.sin(this.elapsedSeconds * 31 + p.id) > 0.72 ? 0.3 : 1.0;
+        p.flashlight.intensity = 68.0 * lowFlicker;
         p.flashlight.position.copy(p.camera.position);
+
+        p.flashlightFill.intensity = 20.0 * lowFlicker;
+        p.flashlightFill.position.copy(p.camera.position);
 
         _euler.set(p.pitch, p.yaw, 0, 'YXZ');
         _dir.set(0, 0, -1).applyEuler(_euler).normalize();
-        p.flashlightTarget.position.copy(p.camera.position).addScaledVector(_dir, 10);
+        p.flashlightTarget.position.copy(p.camera.position).addScaledVector(_dir, 14);
 
         _raycaster.set(p.camera.position, _dir);
         _raycaster.near = 0.2;
-        _raycaster.far = 26;
+        _raycaster.far = 40;
         const wallHit = _raycaster.intersectObjects(this.world.wallMeshes, false);
         if (wallHit.length > 0) {
-          const hitDist = Math.max(0.4, wallHit[0].distance - 0.35);
+          const hitDist = Math.max(0.5, wallHit[0].distance - 0.55);
           p.bounceLight.position.copy(p.camera.position).addScaledVector(_dir, hitDist);
-          p.bounceLight.intensity = 2.6 * lowFlicker * Math.max(0.25, 1 - hitDist / 25);
-          p.flashlight.distance = Math.min(27, wallHit[0].distance + 1.1);
+          p.bounceLight.intensity = 11.5 * lowFlicker * Math.max(0.35, 1 - hitDist / 38);
+          p.flashlight.distance = Math.min(42, wallHit[0].distance + 2.2);
+          p.flashlightFill.distance = Math.min(24, wallHit[0].distance + 1.8);
         } else {
-          p.bounceLight.position.copy(p.camera.position).addScaledVector(_dir, 14);
-          p.bounceLight.intensity = 0.8 * lowFlicker;
-          p.flashlight.distance = 27;
+          p.bounceLight.position.copy(p.camera.position).addScaledVector(_dir, 18);
+          p.bounceLight.intensity = 4.2 * lowFlicker;
+          p.flashlight.distance = 42;
+          p.flashlightFill.distance = 22;
         }
       } else {
         p.flashlight.intensity = 0;
+        p.flashlightFill.intensity = 0;
         p.bounceLight.intensity = 0;
       }
 
@@ -1226,7 +1388,7 @@ export class JupiterGameEngine {
 
       for (const pl of livingPlayers) {
         const dist = Math.hypot(pl.x - k.x, pl.z - k.z);
-        const detectRange = pl.flashlightOn ? 23.5 : 15.0;
+        const detectRange = this.isHoldingFlashlightLit(pl) ? 23.5 : 15.0;
         if (dist < detectRange && dist < spottedDist) {
           if (
             dist < 3.6 ||
@@ -1555,9 +1717,9 @@ export class JupiterGameEngine {
         reloadProgress: p.reloading
           ? 1 - p.reloadTimer / WEAPON_SPECS[p.weapon].reloadTime
           : 0,
-        medkits: p.medkits,
-        bandages: p.bandages,
+        slots: p.slots.map((s) => (s ? { ...s } : null)),
         activeSlot: p.activeSlot,
+        activeItemType: p.slots[p.activeSlot]?.type ?? null,
         prompt: p.prompt,
         toast: p.toast,
         damageFlash: p.damageFlash,
