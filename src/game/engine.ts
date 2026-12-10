@@ -4,6 +4,8 @@ import { AudioListenerPose, SpatialKeyPose, soundEngine } from './audio';
 import { DynamicInputManager, PLAYER_SLOT_COLORS, PlayerInputFrame } from './inputManager';
 import {
   CELL_SIZE,
+  EXIT_DOOR_CENTER_CELL,
+  EXIT_PAD_CENTER_CELL,
   KEY_SPAWN_CELLS,
   PLAYER_SPAWNS,
   cellToWorld,
@@ -12,6 +14,7 @@ import {
   hasLineOfSight,
   isExitZone,
   isWallCell,
+  raycastGridDistance,
   resolveCircleGridCollision,
   worldToCell,
 } from './mapData';
@@ -21,15 +24,19 @@ import {
   PlayerAvatarRig,
   WeaponViewmodelRig,
   createConsumableViewmodel,
+  createEscapeKeyViewmodel,
   createFlashlightViewmodel,
   createKeyEnemyModel,
   createPlayerAvatar,
+  createSupplyPickupModel,
   createWeaponViewmodel,
 } from './models';
 import { ProceduralTextureSet, createProceduralTextures } from './textures';
 import {
+  ActivePuzzleSession,
   DEFAULT_SETTINGS,
   FLASHLIGHT_DRAIN_PER_SEC,
+  GRAPHICS_PRESETS,
   GameHudSnapshot,
   GamePhase,
   GameSettings,
@@ -38,10 +45,17 @@ import {
   InputDeviceType,
   InventorySlotItem,
   KEY_MAX_HP,
+  LanGameAction,
+  LanPlayerInfo,
   MAX_FLASHLIGHT_CHARGE,
   MAX_ITEM_STACK,
   MAX_PLAYER_HP,
+  MISSION_SEQUENCE,
   MenuNavEvent,
+  MissionId,
+  NetKeyPose,
+  NetMatchState,
+  NetPlayerPose,
   PlayerCount,
   PlayerHudSnapshot,
   REQUIRED_KEYS_BY_PLAYERS,
@@ -60,11 +74,18 @@ const _origin = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 
-interface ParticleBurst {
+const PARTICLE_POOL_SIZE = 16;
+const PARTICLE_POINTS = 20;
+
+interface PooledParticleBurst {
   mesh: THREE.Points;
+  mat: THREE.PointsMaterial;
+  positions: Float32Array;
   velocities: Float32Array;
+  activeCount: number;
   life: number;
   maxLife: number;
+  active: boolean;
 }
 
 interface PlayerEntity {
@@ -81,6 +102,8 @@ interface PlayerEntity {
   hp: number;
   downed: boolean;
   escaped: boolean;
+  escapeRank: number | null;
+  escapeTime: number | null;
   aiming: boolean;
   flashlightOn: boolean;
   flashlightCharge: number;
@@ -91,7 +114,7 @@ interface PlayerEntity {
   reloading: boolean;
   reloadTimer: number;
   slots: (InventorySlotItem | null)[];
-  activeSlot: number; // 0..3
+  activeSlot: number; // 0..2
   prompt: string | null;
   toast: string | null;
   toastTimer: number;
@@ -102,6 +125,12 @@ interface PlayerEntity {
   bobPhase: number;
   footstepAccum: number;
   kills: number;
+  isRemote: boolean;
+  remoteTargetX: number;
+  remoteTargetY: number;
+  remoteTargetZ: number;
+  remoteTargetYaw: number;
+  remoteTargetPitch: number;
   camera: THREE.PerspectiveCamera;
   flashlight: THREE.SpotLight;
   flashlightFill: THREE.SpotLight;
@@ -112,6 +141,7 @@ interface PlayerEntity {
   flashlightViewmodel: FlashlightViewmodelRig;
   bandageViewmodel: THREE.Group;
   medkitViewmodel: THREE.Group;
+  escapeKeyViewmodel: THREE.Group;
   avatar: PlayerAvatarRig;
 }
 
@@ -134,13 +164,24 @@ interface KeyEnemyEntity {
   alertCooldown: number;
   stuckTimer: number;
   bobPhase: number;
+  pathTargetX: number;
+  pathTargetZ: number;
+  pathCooldown: number;
+}
+
+export interface LanEngineCallbacks {
+  onHostMatchState?: (state: NetMatchState) => void;
+  onClientPose?: (pose: NetPlayerPose) => void;
+  onClientAction?: (action: LanGameAction) => void;
 }
 
 export class JupiterGameEngine {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
+  private fog: THREE.FogExp2;
   private isSoftwareGl: boolean;
+  private currentTextureScale: number;
   private textures: ProceduralTextureSet;
   private world: SpaceshipWorld;
   private menuCamera: THREE.PerspectiveCamera;
@@ -158,24 +199,45 @@ export class JupiterGameEngine {
   private securityUnlocked = false;
   private elapsedSeconds = 0;
 
+  // 3-Mission Cooperative State & Escape Phase
+  private currentMissionIdx = 0; // 0, 1, 2 -> 3 means all complete
+  private escapePhase = false;
+  private escapeKeyClaimedWorld = false;
+  private missionBannerText: string | null = null;
+  private missionBannerTimer = 0;
+  private wireMatched = [false, false, false, false];
+  private wireRightOrder = [2, 0, 3, 1];
+  private commsBands = [18, 82, 34];
+  private commsTargets = [72, 26, 68];
+  private exitValves = [false, false, false, false];
+  private activePuzzlePlayerId: number | null = null;
+  private escapeOrder: number[] = [];
+
   private players: PlayerEntity[] = [];
   private keys: KeyEnemyEntity[] = [];
   private nextKeyId = 1;
-  private particles: ParticleBurst[] = [];
+  private particlePool: PooledParticleBurst[] = [];
 
+  // LAN Network Multiplayer State
+  private lanMode: 'none' | 'host' | 'client' = 'none';
+  private lanRoomId: string | null = null;
+  private lanLocalSlotIndex = 0;
+  private lanHostUsername: string | null = null;
+  private lanCallbacks: LanEngineCallbacks = {};
+  private netSyncTimer = 0;
+
+  // Telemetry
   private frameId = 0;
   private lastTime = 0;
   private hudEmitTimer = 0;
+  private fpsAccumTime = 0;
+  private fpsAccumFrames = 0;
+  private measuredFps = 60;
+  private measuredFrameMs = 16.7;
+
   private onHudUpdate: (snapshot: GameHudSnapshot) => void;
   private disposed = false;
   private unsubInputChange: (() => void) | null = null;
-
-  private sharedParticleMat = new THREE.PointsMaterial({
-    color: 0xffffff,
-    size: 0.09,
-    transparent: true,
-    opacity: 0.9,
-  });
 
   constructor(container: HTMLElement, onHudUpdate: (snapshot: GameHudSnapshot) => void) {
     this.container = container;
@@ -194,14 +256,12 @@ export class JupiterGameEngine {
 
     // 2. Renderer setup
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && this.settings.graphicsPreset !== 'low',
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.settings.brightness;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.setSize(
@@ -221,31 +281,40 @@ export class JupiterGameEngine {
       this.handleInputDeviceChange();
     });
 
-    // 4. Scene, RoomEnvironment & Deep Survival-Horror Fog
+    // 4. Scene, RoomEnvironment & Horror Fog
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x020306);
-    this.scene.fog = new THREE.FogExp2(0x020306, 0.072);
+    this.fog = new THREE.FogExp2(0x020306, 0.068);
+    this.scene.fog = this.fog;
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    // 5. Textures & 32x32 Maze Spaceship World
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.textures = createProceduralTextures(maxAniso);
+    // 5. Textures & New 40x40 10-Sector Ship World
+    const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+    const initPreset = GRAPHICS_PRESETS[this.settings.graphicsPreset] ?? GRAPHICS_PRESETS.medium;
+    this.currentTextureScale = initPreset.textureScale;
+    this.textures = createProceduralTextures(maxAniso, this.currentTextureScale);
     this.world = buildSpaceshipWorld(this.textures, this.isSoftwareGl);
     this.scene.add(this.world.root);
 
-    // 6. Menu Atmospheric Camera overlooking Bridge & Jupiter viewport
+    // 6. Pooled Particle Bursts (zero GC during gunfire & kills)
+    this.initParticlePool();
+
+    // 7. Apply Initial Graphics Preset
+    this.applyGraphicsSettings();
+
+    // 8. Menu Atmospheric Camera overlooking Central Operations Bridge & Jupiter viewport
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
     this.menuCamera = new THREE.PerspectiveCamera(68, w / Math.max(1, h), 0.1, 190);
-    const bridgePos = cellToWorld(4.5, 2.5);
-    this.menuCamera.position.set(bridgePos.x, 1.7, bridgePos.z);
+    const bridgePos = cellToWorld(19.5, 4.0);
+    this.menuCamera.position.set(bridgePos.x, 1.72, bridgePos.z);
 
-    // Menu decorative Keys
-    this.spawnKeyAt(cellToWorld(10, 3));
-    this.spawnKeyAt(cellToWorld(4, 5));
+    // Menu decorative Keys patrolling Central Ops Overlook
+    this.spawnKeyAt(cellToWorld(17, 2), 'roam', null);
+    this.spawnKeyAt(cellToWorld(22, 4), 'roam', null);
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.menuCamera);
@@ -257,6 +326,87 @@ export class JupiterGameEngine {
     this.lastTime = performance.now();
     this.emitHud();
     this.scheduleNextFrame();
+  }
+
+  private initParticlePool(): void {
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+      const positions = new Float32Array(PARTICLE_POINTS * 3);
+      const velocities = new Float32Array(PARTICLE_POINTS * 3);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const mat = new THREE.PointsMaterial({
+        color: 0xffffff,
+        size: 0.09,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Points(geo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.particlePool.push({
+        mesh,
+        mat,
+        positions,
+        velocities,
+        activeCount: 0,
+        life: 0,
+        maxLife: 0.4,
+        active: false,
+      });
+    }
+  }
+
+  private applyGraphicsSettings(): void {
+    const presetCfg = GRAPHICS_PRESETS[this.settings.graphicsPreset] ?? GRAPHICS_PRESETS.medium;
+    const dpr = window.devicePixelRatio || 1;
+    const effectiveRatio = this.isSoftwareGl
+      ? 1
+      : Math.max(0.5, Math.min(presetCfg.maxDpr, dpr * this.settings.resolutionScale));
+    this.renderer.setPixelRatio(effectiveRatio);
+
+    if (Math.abs(presetCfg.textureScale - this.currentTextureScale) > 0.01) {
+      this.currentTextureScale = presetCfg.textureScale;
+      const oldTextures = this.textures;
+      const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+      this.textures = createProceduralTextures(maxAniso, this.currentTextureScale);
+      this.world.rebuildTextures(this.textures);
+      oldTextures.dispose();
+    }
+
+    const shadowsOn = !this.isSoftwareGl && this.settings.shadowsEnabled;
+    this.renderer.shadowMap.enabled = shadowsOn;
+    for (const p of this.players) {
+      p.flashlight.castShadow = shadowsOn;
+      if (p.flashlight.shadow.mapSize.width !== presetCfg.shadowSize) {
+        p.flashlight.shadow.mapSize.set(presetCfg.shadowSize, presetCfg.shadowSize);
+        if (p.flashlight.shadow.map) {
+          p.flashlight.shadow.map.dispose();
+          p.flashlight.shadow.map = null;
+        }
+      }
+      p.camera.far = Math.max(60, this.settings.renderDistance + 25);
+      p.camera.fov = p.aiming ? Math.max(48, this.settings.fov - 12) : this.settings.fov;
+      p.camera.updateProjectionMatrix();
+    }
+
+    for (const k of this.keys) {
+      if (k.rig.lod.levels.length >= 3) {
+        k.rig.lod.levels[1].distance = 13 * presetCfg.lodScale;
+        k.rig.lod.levels[2].distance = 27 * presetCfg.lodScale;
+      }
+    }
+
+    const baseFogDensity = Math.max(0.028, Math.min(0.088, 3.6 / Math.max(28, this.settings.renderDistance)));
+    this.fog.density = baseFogDensity;
+    this.fog.color.setHex(this.escapePhase ? 0x100305 : 0x020306);
+    (this.scene.background as THREE.Color).setHex(this.escapePhase ? 0x0b0204 : 0x020306);
+    this.world.setEffectsLevel(this.settings.effectsLevel);
+  }
+
+  public setLanCallbacks(cbs: LanEngineCallbacks): void {
+    this.lanCallbacks = cbs;
   }
 
   public getInputManager(): DynamicInputManager {
@@ -278,13 +428,12 @@ export class JupiterGameEngine {
   }
 
   private handleInputDeviceChange(): void {
-    if (this.phase === 'playing') {
-      // Dynamic mid-game drop-in when a new device joins (up to 4 players)
+    if (this.phase === 'playing' && this.lanMode === 'none') {
       const slotCount = this.inputManager.getSlotCount();
       if (slotCount > this.players.length && this.players.length < 4) {
         while (this.players.length < Math.min(4, slotCount)) {
           const newIdx = this.players.length;
-          this.spawnSinglePlayer(newIdx, true);
+          this.spawnSinglePlayer(newIdx, true, false, `P${newIdx + 1}`);
         }
         this.playerCount = this.players.length as PlayerCount;
         const nextReq = REQUIRED_KEYS_BY_PLAYERS[this.playerCount];
@@ -299,7 +448,7 @@ export class JupiterGameEngine {
 
   private handleCanvasClick = (): void => {
     soundEngine.unlock();
-    if (this.phase === 'playing') {
+    if (this.phase === 'playing' && this.activePuzzlePlayerId === null) {
       const hasKbPlayer = this.inputManager
         .getJoinedSlots()
         .some((s) => s.deviceType === 'keyboard_mouse');
@@ -315,9 +464,12 @@ export class JupiterGameEngine {
     this.renderer.setSize(w, h);
     this.menuCamera.aspect = w / Math.max(1, h);
     this.menuCamera.updateProjectionMatrix();
+    this.applyGraphicsSettings();
+    this.emitHud();
   };
 
   public requestPointerLock(): void {
+    if (this.activePuzzlePlayerId !== null) return;
     this.inputManager.requestPointerLock();
   }
 
@@ -330,16 +482,14 @@ export class JupiterGameEngine {
     this.inputManager.setSettings(this.settings);
     this.renderer.toneMappingExposure = next.brightness;
     soundEngine.setVolumes(next.masterVolume, next.ambienceVolume);
-    for (const p of this.players) {
-      p.camera.fov = p.aiming ? Math.max(48, next.fov - 12) : next.fov;
-      p.camera.updateProjectionMatrix();
-    }
+    this.applyGraphicsSettings();
     this.emitHud();
   }
 
   public setPhase(phase: GamePhase): void {
     this.phase = phase;
     if (phase !== 'playing') {
+      this.activePuzzlePlayerId = null;
       this.releasePointerLock();
       soundEngine.silenceAllKeyVoices();
     }
@@ -349,34 +499,298 @@ export class JupiterGameEngine {
   public startNewGame(requestedPlayerCount: PlayerCount): void {
     soundEngine.unlock();
     soundEngine.silenceAllKeyVoices();
-    this.inputManager.ensureAtLeastOneKeyboardPlayer();
+    this.lanMode = 'none';
+    this.lanRoomId = null;
+    this.lanLocalSlotIndex = 0;
+    this.lanHostUsername = null;
+    this.inputManager.ensureAtLeastOnePrimaryPlayer();
 
     const joinedCount = Math.min(4, Math.max(1, this.inputManager.getSlotCount()));
     const count = Math.min(4, Math.max(requestedPlayerCount, joinedCount)) as PlayerCount;
 
-    this.playerCount = count;
-    this.keysDefeated = 0;
-    this.keysRequired = REQUIRED_KEYS_BY_PLAYERS[count];
-    this.exitUnlocked = false;
-    this.securityUnlocked = false;
-
-    this.clearDynamicEntities();
-    this.resetWorldObjects();
-    this.createPlayers(count);
+    this.initMatchState(count);
+    this.createPlayers(count, null, 0);
+    this.applyGraphicsSettings();
     this.spawnInitialKeys();
 
     this.phase = 'playing';
     this.emitHud();
   }
 
-  public returnToMenu(): void {
+  public startLanMatch(
+    role: 'host' | 'client',
+    roomId: string,
+    localSlotIndex: number,
+    hostUsername: string,
+    roster: LanPlayerInfo[],
+    initialState?: NetMatchState
+  ): void {
+    soundEngine.unlock();
     soundEngine.silenceAllKeyVoices();
+    this.inputManager.ensureAtLeastOnePrimaryPlayer();
+
+    const count = Math.max(1, Math.min(4, roster.length)) as PlayerCount;
+    this.lanMode = role;
+    this.lanRoomId = roomId;
+    this.lanLocalSlotIndex = localSlotIndex;
+    this.lanHostUsername = hostUsername;
+    this.netSyncTimer = 0;
+
+    this.initMatchState(count);
+    this.createPlayers(count, roster, localSlotIndex);
+    this.applyGraphicsSettings();
+
+    if (role === 'host') {
+      this.spawnInitialKeys();
+    } else if (initialState) {
+      this.applyNetMatchState(initialState);
+    }
+
+    this.phase = 'playing';
+    this.emitHud();
+    if (role === 'host') {
+      this.lanCallbacks.onHostMatchState?.(this.buildNetMatchState());
+    }
+  }
+
+  private initMatchState(count: PlayerCount): void {
+    this.playerCount = count;
+    this.keysDefeated = 0;
+    this.keysRequired = REQUIRED_KEYS_BY_PLAYERS[count];
+    this.exitUnlocked = false;
+    this.securityUnlocked = false;
+    this.elapsedSeconds = 0;
+
+    this.currentMissionIdx = 0;
+    this.escapePhase = false;
+    this.escapeKeyClaimedWorld = false;
+    this.missionBannerText = null;
+    this.missionBannerTimer = 0;
+    this.activePuzzlePlayerId = null;
+    this.escapeOrder = [];
+
+    this.wireMatched = [false, false, false, false];
+    this.wireRightOrder = [0, 1, 2, 3].sort(() => Math.random() - 0.5);
+    if (this.wireRightOrder.every((v, i) => v === i)) {
+      this.wireRightOrder = [2, 0, 3, 1];
+    }
+    this.commsBands = [18, 82, 34];
+    this.commsTargets = [
+      22 + Math.floor(Math.random() * 58),
+      22 + Math.floor(Math.random() * 58),
+      22 + Math.floor(Math.random() * 58),
+    ];
+    this.exitValves = [false, false, false, false];
+
     this.clearDynamicEntities();
     this.resetWorldObjects();
-    this.spawnKeyAt(cellToWorld(10, 3));
-    this.spawnKeyAt(cellToWorld(4, 5));
+  }
+
+  public returnToMenu(): void {
+    soundEngine.silenceAllKeyVoices();
+    this.lanMode = 'none';
+    this.lanRoomId = null;
+    this.lanHostUsername = null;
+    this.activePuzzlePlayerId = null;
+    this.escapePhase = false;
+    this.clearDynamicEntities();
+    this.resetWorldObjects();
+    this.applyGraphicsSettings();
+    this.spawnKeyAt(cellToWorld(17, 2), 'roam', null);
+    this.spawnKeyAt(cellToWorld(22, 4), 'roam', null);
     this.phase = 'menu';
     this.releasePointerLock();
+    this.emitHud();
+  }
+
+  // =========================================================================
+  // MISSION PUZZLE API (Mouse, Keyboard, Controller, Touch + LAN Client Sync)
+  // =========================================================================
+
+  public closeMissionPuzzle(): void {
+    this.activePuzzlePlayerId = null;
+    this.emitHud();
+  }
+
+  public connectWirePuzzle(leftIdx: number, rightIdx: number): void {
+    if (this.currentMissionIdx !== 0 || this.activePuzzlePlayerId === null) return;
+    if (leftIdx < 0 || leftIdx > 3 || rightIdx < 0 || rightIdx > 3) return;
+    if (this.lanMode === 'client') {
+      this.lanCallbacks.onClientAction?.({
+        type: 'puzzle_wire',
+        slotIndex: this.lanLocalSlotIndex,
+        leftIdx,
+        rightIdx,
+      });
+      return;
+    }
+    this.executeWirePuzzle(leftIdx, rightIdx);
+  }
+
+  private executeWirePuzzle(leftIdx: number, rightIdx: number): void {
+    if (this.currentMissionIdx !== 0) return;
+    if (leftIdx < 0 || leftIdx > 3 || rightIdx < 0 || rightIdx > 3) return;
+    if (this.wireRightOrder[rightIdx] === leftIdx && !this.wireMatched[leftIdx]) {
+      this.wireMatched[leftIdx] = true;
+      soundEngine.playMissionProgress();
+      const doneCount = this.wireMatched.filter(Boolean).length;
+      this.world.setMissionProgressVisual('electrical', doneCount, doneCount >= 4);
+      if (doneCount >= 4) {
+        this.completeCurrentMission('electrical');
+      } else {
+        this.emitHud();
+      }
+    } else {
+      soundEngine.playDryFire();
+    }
+  }
+
+  public setCommsBandPuzzle(bandIdx: number, val: number): void {
+    if (this.currentMissionIdx !== 1 || this.activePuzzlePlayerId === null) return;
+    if (bandIdx < 0 || bandIdx > 2) return;
+    if (this.lanMode === 'client') {
+      this.lanCallbacks.onClientAction?.({
+        type: 'puzzle_comms',
+        slotIndex: this.lanLocalSlotIndex,
+        bandIdx,
+        val,
+      });
+      this.commsBands[bandIdx] = Math.max(0, Math.min(100, Math.round(val)));
+      this.emitHud();
+      return;
+    }
+    this.executeCommsBandPuzzle(bandIdx, val);
+  }
+
+  private executeCommsBandPuzzle(bandIdx: number, val: number): void {
+    if (this.currentMissionIdx !== 1) return;
+    if (bandIdx < 0 || bandIdx > 2) return;
+    const prevAligned = Math.abs(this.commsBands[bandIdx] - this.commsTargets[bandIdx]) <= 6;
+    this.commsBands[bandIdx] = Math.max(0, Math.min(100, Math.round(val)));
+    const nowAligned = Math.abs(this.commsBands[bandIdx] - this.commsTargets[bandIdx]) <= 6;
+    if (!prevAligned && nowAligned) {
+      soundEngine.playMissionProgress();
+    }
+    const alignedCount = this.commsBands.filter(
+      (b, idx) => Math.abs(b - this.commsTargets[idx]) <= 6
+    ).length;
+    this.world.setMissionProgressVisual('comms', alignedCount, alignedCount >= 3);
+    if (alignedCount >= 3) {
+      this.completeCurrentMission('comms');
+    } else {
+      this.emitHud();
+    }
+  }
+
+  public toggleExitValvePuzzle(valveIdx: number): void {
+    if (this.currentMissionIdx !== 2 || this.activePuzzlePlayerId === null) return;
+    if (valveIdx < 0 || valveIdx > 3) return;
+    if (this.lanMode === 'client') {
+      this.lanCallbacks.onClientAction?.({
+        type: 'puzzle_valve',
+        slotIndex: this.lanLocalSlotIndex,
+        valveIdx,
+      });
+      return;
+    }
+    this.executeExitValvePuzzle(valveIdx);
+  }
+
+  private executeExitValvePuzzle(valveIdx: number): void {
+    if (this.currentMissionIdx !== 2) return;
+    if (valveIdx < 0 || valveIdx > 3) return;
+    if (!this.exitValves[valveIdx]) {
+      this.exitValves[valveIdx] = true;
+      soundEngine.playMissionProgress();
+      const doneCount = this.exitValves.filter(Boolean).length;
+      this.world.setMissionProgressVisual('exit_repair', doneCount, doneCount >= 4);
+      if (doneCount >= 4) {
+        this.completeCurrentMission('exit_repair');
+      } else {
+        this.emitHud();
+      }
+    }
+  }
+
+  private completeCurrentMission(missionId: MissionId): void {
+    const def = MISSION_SEQUENCE.find((m) => m.id === missionId);
+    this.activePuzzlePlayerId = null;
+    this.currentMissionIdx = Math.min(MISSION_SEQUENCE.length, this.currentMissionIdx + 1);
+    soundEngine.playMissionComplete();
+
+    if (this.currentMissionIdx >= MISSION_SEQUENCE.length) {
+      this.triggerEscapePhase();
+    } else {
+      const nextDef = MISSION_SEQUENCE[this.currentMissionIdx];
+      this.missionBannerText = `${def?.shortTitle ?? 'OBJECTIVE'} COMPLETE — NEXT: ${nextDef.title.toUpperCase()}`;
+      this.missionBannerTimer = 4.5;
+      this.inputManager.pushNotification(
+        `MISSION COMPLETE: ${def?.shortTitle ?? missionId}`,
+        'mission'
+      );
+      for (const pl of this.players) {
+        this.showToast(pl, `NEXT OBJECTIVE: ${nextDef.shortTitle}`);
+      }
+      this.emitHud();
+    }
+  }
+
+  private triggerEscapePhase(): void {
+    if (this.escapePhase) return;
+    this.escapePhase = true;
+    this.missionBannerText =
+      'ESCAPE PHASE ACTIVE — FIND THE ESCAPE KEY & REACH THE EXIT!';
+    this.missionBannerTimer = 6.5;
+
+    soundEngine.playEscapePhaseAlarm();
+    this.inputManager.pushNotification(
+      'ALL MISSIONS COMPLETE — ESCAPE PHASE INITIATED!',
+      'warn'
+    );
+
+    for (const pl of this.players) {
+      this.showToast(pl, 'ESCAPE KEY ACTIVE — HEAD FOR SE AIRLOCK!');
+    }
+
+    // Shift ship atmosphere into emergency crimson tension
+    this.fog.color.setHex(0x100305);
+    (this.scene.background as THREE.Color).setHex(0x0b0204);
+
+    if (this.lanMode === 'client') {
+      this.emitHud();
+      return;
+    }
+
+    // Spawn additional dynamic Keys with the strict 45% active-awareness rule
+    const spawnCount = Math.min(8, 3 + this.playerCount);
+    const awareCount = Math.round(spawnCount * 0.45);
+    const livingPlayers = this.players.filter((pl) => !pl.downed && !pl.escaped);
+
+    const validCells = KEY_SPAWN_CELLS.filter((cell) => {
+      const w = cellToWorld(cell.col, cell.row);
+      return this.players.every((pl) => Math.hypot(w.x - pl.x, w.z - pl.z) >= 14);
+    });
+    const pool = validCells.length > 0 ? validCells : KEY_SPAWN_CELLS;
+
+    for (let i = 0; i < spawnCount; i++) {
+      const cell = pool[Math.floor(Math.random() * pool.length)];
+      const pos = cellToWorld(cell.col, cell.row);
+      const isAware = i < awareCount && livingPlayers.length > 0;
+      const nearestPlayer = isAware
+        ? livingPlayers.reduce((best, cur) =>
+            Math.hypot(cur.x - pos.x, cur.z - pos.z) <
+            Math.hypot(best.x - pos.x, best.z - pos.z)
+              ? cur
+              : best
+          )
+        : null;
+      this.spawnKeyAt(
+        pos,
+        isAware ? 'chase' : 'roam',
+        nearestPlayer ? nearestPlayer.id : null
+      );
+    }
+
     this.emitHud();
   }
 
@@ -396,11 +810,10 @@ export class JupiterGameEngine {
     }
     this.keys = [];
 
-    for (const pt of this.particles) {
-      this.scene.remove(pt.mesh);
-      pt.mesh.geometry.dispose();
+    for (const pt of this.particlePool) {
+      pt.active = false;
+      pt.mesh.visible = false;
     }
-    this.particles = [];
   }
 
   private resetWorldObjects(): void {
@@ -409,31 +822,42 @@ export class JupiterGameEngine {
     this.world.resetLoot();
   }
 
-  private createPlayers(count: PlayerCount): void {
+  private createPlayers(
+    count: PlayerCount,
+    roster: LanPlayerInfo[] | null,
+    localSlotIndex: number
+  ): void {
     for (let i = 0; i < count; i++) {
-      this.spawnSinglePlayer(i, false);
+      const rInfo = roster?.[i];
+      const isRemote = roster !== null && i !== localSlotIndex;
+      const label = rInfo ? rInfo.username : `P${i + 1}`;
+      this.spawnSinglePlayer(i, false, isRemote, label);
     }
   }
 
-  private spawnSinglePlayer(slotIdx: number, midGameDropIn: boolean): void {
+  private spawnSinglePlayer(
+    slotIdx: number,
+    midGameDropIn: boolean,
+    isRemote: boolean,
+    label: string
+  ): void {
     const sp = PLAYER_SPAWNS[slotIdx % PLAYER_SPAWNS.length];
     let spawnWorld = cellToWorld(sp.col, sp.row);
 
     if (midGameDropIn && this.players[0] && !this.players[0].downed && !this.players[0].escaped) {
-      // Spawn close to P1 if safe
       const p1 = this.players[0];
-      const safe = resolveCircleGridCollision(
+      spawnWorld = resolveCircleGridCollision(
         p1.x + 0.9,
         p1.z + 0.9,
         0.42,
         this.exitUnlocked,
         this.securityUnlocked
       );
-      spawnWorld = safe;
     }
 
     const color = PLAYER_SLOT_COLORS[slotIdx % PLAYER_SLOT_COLORS.length];
-    const camera = new THREE.PerspectiveCamera(this.settings.fov, 1, 0.08, 140);
+    const farDist = Math.max(60, this.settings.renderDistance + 25);
+    const camera = new THREE.PerspectiveCamera(this.settings.fov, 1, 0.08, farDist);
     camera.position.set(spawnWorld.x, 1.62, spawnWorld.z);
     this.scene.add(camera);
 
@@ -461,18 +885,21 @@ export class JupiterGameEngine {
     medkitViewmodel.visible = false;
     viewmodelRoot.add(medkitViewmodel);
 
+    const escapeKeyViewmodel = createEscapeKeyViewmodel();
+    escapeKeyViewmodel.visible = false;
+    viewmodelRoot.add(escapeKeyViewmodel);
+
     camera.add(viewmodelRoot);
 
+    const presetCfg = GRAPHICS_PRESETS[this.settings.graphicsPreset] ?? GRAPHICS_PRESETS.medium;
     const flashlight = new THREE.SpotLight(0xfff5e4, 0, 42, Math.PI / 4.1, 0.62, 1.15);
-    flashlight.castShadow = !this.isSoftwareGl;
-    flashlight.shadow.mapSize.width = 512;
-    flashlight.shadow.mapSize.height = 512;
+    flashlight.castShadow = !this.isSoftwareGl && this.settings.shadowsEnabled && !isRemote;
+    flashlight.shadow.mapSize.set(presetCfg.shadowSize, presetCfg.shadowSize);
     flashlight.shadow.camera.near = 0.25;
     flashlight.shadow.camera.far = 42;
     flashlight.shadow.bias = -0.0005;
 
     const flashlightFill = new THREE.SpotLight(0xe6f2ff, 0, 22, Math.PI / 2.6, 0.85, 1.25);
-
     const flashlightTarget = new THREE.Object3D();
     this.scene.add(flashlight);
     this.scene.add(flashlightFill);
@@ -489,7 +916,7 @@ export class JupiterGameEngine {
 
     this.players.push({
       id: slotIdx,
-      label: `P${slotIdx + 1}`,
+      label,
       color,
       x: spawnWorld.x,
       y: 0,
@@ -501,6 +928,8 @@ export class JupiterGameEngine {
       hp: MAX_PLAYER_HP,
       downed: false,
       escaped: false,
+      escapeRank: null,
+      escapeTime: null,
       aiming: false,
       flashlightOn: false,
       flashlightCharge: INITIAL_FLASHLIGHT_CHARGE,
@@ -514,10 +943,10 @@ export class JupiterGameEngine {
       fireCooldown: 0,
       reloading: false,
       reloadTimer: 0,
-      slots: [{ type: 'gun', count: 1 }, null, null, null],
+      slots: [{ type: 'gun', count: 1 }, null, null], // 3 slots, NO starting flashlight
       activeSlot: 0,
       prompt: null,
-      toast: midGameDropIn ? `P${slotIdx + 1} JOINED CREW!` : 'FIND A FLASHLIGHT IN CRYO BAY',
+      toast: midGameDropIn ? `${label} JOINED CREW!` : 'COMPLETE REACTOR ELECTRICAL PANEL',
       toastTimer: 3.0,
       damageFlash: 0,
       hitmarker: 0,
@@ -526,6 +955,12 @@ export class JupiterGameEngine {
       bobPhase: slotIdx * 1.1,
       footstepAccum: 0,
       kills: 0,
+      isRemote,
+      remoteTargetX: spawnWorld.x,
+      remoteTargetY: 0,
+      remoteTargetZ: spawnWorld.z,
+      remoteTargetYaw: sp.yaw,
+      remoteTargetPitch: 0,
       camera,
       flashlight,
       flashlightFill,
@@ -536,6 +971,7 @@ export class JupiterGameEngine {
       flashlightViewmodel,
       bandageViewmodel,
       medkitViewmodel,
+      escapeKeyViewmodel,
       avatar,
     });
   }
@@ -544,14 +980,18 @@ export class JupiterGameEngine {
     const initialCount = Math.min(KEY_SPAWN_CELLS.length, this.keysRequired + 3);
     for (let i = 0; i < initialCount; i++) {
       const cell = KEY_SPAWN_CELLS[i];
-      this.spawnKeyAt(cellToWorld(cell.col, cell.row));
+      this.spawnKeyAt(cellToWorld(cell.col, cell.row), 'roam', null);
     }
   }
 
   private topUpActiveKeys(): void {
+    if (this.lanMode === 'client') return;
     const targetActive = this.exitUnlocked
-      ? 4
-      : Math.min(10, Math.max(3, this.keysRequired - this.keysDefeated + 3));
+      ? 5
+      : this.escapePhase
+        ? Math.min(12, Math.max(5, this.keysRequired - this.keysDefeated + 5))
+        : Math.min(10, Math.max(3, this.keysRequired - this.keysDefeated + 3));
+
     while (this.keys.length < targetActive) {
       const distant = KEY_SPAWN_CELLS.filter((cell) => {
         const w = cellToWorld(cell.col, cell.row);
@@ -559,26 +999,36 @@ export class JupiterGameEngine {
       });
       const pool = distant.length > 0 ? distant : KEY_SPAWN_CELLS;
       const pick = pool[Math.floor(Math.random() * pool.length)];
-      this.spawnKeyAt(cellToWorld(pick.col, pick.row));
+      this.spawnKeyAt(cellToWorld(pick.col, pick.row), 'roam', null);
     }
   }
 
-  private spawnKeyAt(pos: { x: number; z: number }): void {
+  private spawnKeyAt(
+    pos: { x: number; z: number },
+    initialState: 'roam' | 'chase',
+    targetPlayerId: number | null,
+    forcedId?: number
+  ): KeyEnemyEntity {
     const rig = createKeyEnemyModel(this.textures.contactShadow);
     rig.group.position.set(pos.x, 0, pos.z);
+    const presetCfg = GRAPHICS_PRESETS[this.settings.graphicsPreset] ?? GRAPHICS_PRESETS.medium;
+    if (rig.lod.levels.length >= 3) {
+      rig.lod.levels[1].distance = 13 * presetCfg.lodScale;
+      rig.lod.levels[2].distance = 27 * presetCfg.lodScale;
+    }
     this.scene.add(rig.group);
     const patrol = KEY_SPAWN_CELLS[Math.floor(Math.random() * KEY_SPAWN_CELLS.length)];
 
-    this.keys.push({
-      id: this.nextKeyId++,
+    const ent: KeyEnemyEntity = {
+      id: forcedId ?? this.nextKeyId++,
       rig,
       x: pos.x,
       z: pos.z,
       yaw: Math.random() * Math.PI * 2,
       hp: KEY_MAX_HP,
-      state: 'roam',
-      targetPlayerId: null,
-      memoryTimer: 0,
+      state: initialState,
+      targetPlayerId: initialState === 'chase' ? targetPlayerId : null,
+      memoryTimer: initialState === 'chase' ? 8.0 : 0,
       patrolCell: patrol,
       freezeTimer: 0,
       slowTimer: 0,
@@ -588,27 +1038,43 @@ export class JupiterGameEngine {
       alertCooldown: 0,
       stuckTimer: 0,
       bobPhase: Math.random() * Math.PI * 2,
-    });
+      pathTargetX: pos.x,
+      pathTargetZ: pos.z,
+      pathCooldown: (this.keys.length % 6) * 0.04,
+    };
+    this.keys.push(ent);
+    return ent;
   }
 
-  private spawnBurst(x: number, y: number, z: number, colorHex: number, count = 14): void {
-    const pos = new Float32Array(count * 3);
-    const vel = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      pos[i * 3] = x;
-      pos[i * 3 + 1] = y;
-      pos[i * 3 + 2] = z;
-      vel[i * 3] = (Math.random() - 0.5) * 4.5;
-      vel[i * 3 + 1] = Math.random() * 3.2;
-      vel[i * 3 + 2] = (Math.random() - 0.5) * 4.5;
+  private spawnBurst(x: number, y: number, z: number, colorHex: number, count = 12): void {
+    if (this.settings.effectsLevel === 0 && count > 8) count = 6;
+    const slot = this.particlePool.find((b) => !b.active) ?? this.particlePool[0];
+    if (!slot) return;
+
+    const c = Math.min(PARTICLE_POINTS, count);
+    for (let i = 0; i < PARTICLE_POINTS; i++) {
+      if (i < c) {
+        slot.positions[i * 3] = x;
+        slot.positions[i * 3 + 1] = y;
+        slot.positions[i * 3 + 2] = z;
+        slot.velocities[i * 3] = (Math.random() - 0.5) * 4.5;
+        slot.velocities[i * 3 + 1] = Math.random() * 3.2;
+        slot.velocities[i * 3 + 2] = (Math.random() - 0.5) * 4.5;
+      } else {
+        slot.positions[i * 3] = x;
+        slot.positions[i * 3 + 1] = -50;
+        slot.positions[i * 3 + 2] = z;
+      }
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const mat = this.sharedParticleMat.clone();
-    mat.color.setHex(colorHex);
-    const mesh = new THREE.Points(geo, mat);
-    this.scene.add(mesh);
-    this.particles.push({ mesh, velocities: vel, life: 0.42, maxLife: 0.42 });
+    const attr = slot.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    attr.needsUpdate = true;
+    slot.mat.color.setHex(colorHex);
+    slot.mat.opacity = 1.0;
+    slot.activeCount = c;
+    slot.life = 0.4;
+    slot.maxLife = 0.4;
+    slot.active = true;
+    slot.mesh.visible = true;
   }
 
   private isHoldingFlashlightLit(p: PlayerEntity): boolean {
@@ -647,6 +1113,40 @@ export class JupiterGameEngine {
     p.slots[targetIdx] = tmp;
     this.selectSlot(p, targetIdx);
     this.showToast(p, `SLOT ${targetIdx + 1}`);
+  }
+
+  private dropActiveItem(p: PlayerEntity): void {
+    if (p.downed || p.escaped) return;
+    const active = p.slots[p.activeSlot];
+    if (!active) {
+      this.showToast(p, 'SLOT EMPTY');
+      return;
+    }
+    if (active.type === 'gun') {
+      this.showToast(p, 'CANNOT DROP PRIMARY WEAPON');
+      return;
+    }
+
+    const dropX = p.x - Math.sin(p.yaw) * 0.65;
+    const dropZ = p.z - Math.cos(p.yaw) * 0.65;
+    const safe = resolveCircleGridCollision(
+      dropX,
+      dropZ,
+      0.28,
+      this.exitUnlocked,
+      this.securityUnlocked
+    );
+
+    const droppedType: SupplyType = active.type;
+    this.world.spawnDroppedSupply(droppedType, safe.x, safe.z);
+    if (active.count > 1) {
+      active.count -= 1;
+    } else {
+      p.slots[p.activeSlot] = null;
+      if (droppedType === 'flashlight') p.flashlightOn = false;
+    }
+    soundEngine.playPickup('supply');
+    this.showToast(p, `DROPPED ${SUPPLY_META[droppedType].label}`);
   }
 
   private switchWeapon(p: PlayerEntity, next: WeaponId): void {
@@ -704,7 +1204,7 @@ export class JupiterGameEngine {
 
   private showToast(p: PlayerEntity, message: string): void {
     p.toast = message;
-    p.toastTimer = 2.2;
+    p.toastTimer = 2.4;
   }
 
   private startReload(p: PlayerEntity): void {
@@ -721,11 +1221,11 @@ export class JupiterGameEngine {
     soundEngine.playReload();
   }
 
-  private fireWeapon(p: PlayerEntity): void {
-    if (p.slots[p.activeSlot]?.type !== 'gun') return;
+  private fireWeapon(p: PlayerEntity, forcedYaw?: number, forcedPitch?: number): void {
+    if (p.slots[p.activeSlot]?.type !== 'gun' && forcedYaw === undefined) return;
     const spec = WEAPON_SPECS[p.weapon];
-    if (p.reloading || p.fireCooldown > 0) return;
-    if (p.magAmmo[p.weapon] <= 0) {
+    if (forcedYaw === undefined && (p.reloading || p.fireCooldown > 0)) return;
+    if (forcedYaw === undefined && p.magAmmo[p.weapon] <= 0) {
       p.fireCooldown = 0.25;
       soundEngine.playDryFire();
       if (p.reserveAmmo > 0) this.startReload(p);
@@ -733,29 +1233,53 @@ export class JupiterGameEngine {
       return;
     }
 
-    p.magAmmo[p.weapon] -= 1;
-    p.fireCooldown = spec.fireInterval;
-    p.recoilOffset = Math.min(0.18, p.recoilOffset + (p.aiming ? spec.recoil * 0.65 : spec.recoil));
-    p.muzzleFlashTimer = 0.045;
-    soundEngine.playGunshot(p.weapon);
+    if (forcedYaw === undefined) {
+      p.magAmmo[p.weapon] -= 1;
+      p.fireCooldown = spec.fireInterval;
+      p.recoilOffset = Math.min(0.18, p.recoilOffset + (p.aiming ? spec.recoil * 0.65 : spec.recoil));
+      p.muzzleFlashTimer = 0.045;
+      soundEngine.playGunshot(p.weapon);
+    }
+
+    const useYaw = forcedYaw ?? p.yaw;
+    const usePitch = forcedPitch ?? p.pitch;
+
+    if (this.lanMode === 'client' && forcedYaw === undefined) {
+      this.lanCallbacks.onClientAction?.({
+        type: 'fire',
+        slotIndex: p.id,
+        yaw: useYaw,
+        pitch: usePitch,
+        weapon: p.weapon,
+      });
+    }
 
     const activeSpread = p.aiming ? spec.aimSpread : spec.spread;
-
-    _origin.copy(p.camera.position);
+    _origin.set(p.x, p.y + 1.62, p.z);
     _euler.set(
-      p.pitch + (Math.random() - 0.5) * activeSpread,
-      p.yaw + (Math.random() - 0.5) * activeSpread,
+      usePitch + (Math.random() - 0.5) * activeSpread,
+      useYaw + (Math.random() - 0.5) * activeSpread,
       0,
       'YXZ'
     );
     _dir.set(0, 0, -1).applyEuler(_euler).normalize();
+
+    // Fast O(1)-per-cell DDA wall distance check instead of InstancedMesh raycaster
+    const closestWallDist = raycastGridDistance(
+      _origin.x,
+      _origin.y,
+      _origin.z,
+      _dir.x,
+      _dir.y,
+      _dir.z,
+      spec.range,
+      this.exitUnlocked,
+      this.securityUnlocked
+    );
+
     _raycaster.set(_origin, _dir);
     _raycaster.near = 0.1;
     _raycaster.far = spec.range;
-
-    const wallHits = _raycaster.intersectObjects(this.world.wallMeshes, false);
-    const closestWallDist = wallHits.length > 0 ? wallHits[0].distance : Infinity;
-
     const keyProxies = this.keys.map((k) => k.rig.hitProxy);
     const keyHits = _raycaster.intersectObjects(keyProxies, false);
 
@@ -764,23 +1288,34 @@ export class JupiterGameEngine {
       const hitPoint = keyHits[0].point;
       const keyEntity = this.keys.find((k) => k.rig.hitProxy === hitProxy);
       if (keyEntity) {
-        this.damageKey(keyEntity, spec.damage, p, hitPoint);
+        if (this.lanMode !== 'client') {
+          this.damageKey(keyEntity, spec.damage, p, hitPoint);
+        } else {
+          p.hitmarker = 0.18;
+          this.spawnBurst(hitPoint.x, hitPoint.y, hitPoint.z, 0xef4444, 8);
+        }
       }
-    } else if (wallHits.length > 0) {
-      const wp = wallHits[0].point;
-      this.spawnBurst(wp.x, wp.y, wp.z, 0xfbbf24, 6);
+    } else if (closestWallDist < spec.range - 0.05) {
+      this.spawnBurst(
+        _origin.x + _dir.x * closestWallDist,
+        _origin.y + _dir.y * closestWallDist,
+        _origin.z + _dir.z * closestWallDist,
+        0xfbbf24,
+        6
+      );
     }
 
-    // Gunfire alerts nearby Keys (with LoS or close proximity echo)
-    for (const k of this.keys) {
-      const d = Math.hypot(k.x - p.x, k.z - p.z);
-      if (
-        d < 10 ||
-        (d < 21 && hasLineOfSight(k.x, k.z, p.x, p.z, this.exitUnlocked, this.securityUnlocked))
-      ) {
-        k.state = 'chase';
-        k.targetPlayerId = p.id;
-        k.memoryTimer = 7.0;
+    if (this.lanMode !== 'client') {
+      for (const k of this.keys) {
+        const d = Math.hypot(k.x - p.x, k.z - p.z);
+        if (
+          d < 10 ||
+          (d < 21 && hasLineOfSight(k.x, k.z, p.x, p.z, this.exitUnlocked, this.securityUnlocked))
+        ) {
+          k.state = 'chase';
+          k.targetPlayerId = p.id;
+          k.memoryTimer = 7.0;
+        }
       }
     }
   }
@@ -793,7 +1328,6 @@ export class JupiterGameEngine {
   ): void {
     key.hp -= damage;
     key.hitFlashTimer = 0.14;
-    // Brief freeze + temporary slow upon hit, then resumes chase
     key.freezeTimer = 0.28;
     key.slowTimer = 1.65;
     key.state = 'chase';
@@ -803,31 +1337,80 @@ export class JupiterGameEngine {
     shooter.hitmarker = 0.22;
     const killed = key.hp <= 0;
     soundEngine.playKeyHit(killed);
-    this.spawnBurst(hitPoint.x, hitPoint.y, hitPoint.z, killed ? 0xffffff : 0xef4444, killed ? 26 : 12);
+    this.spawnBurst(hitPoint.x, hitPoint.y, hitPoint.z, killed ? 0xffffff : 0xef4444, killed ? 18 : 10);
 
     if (killed) {
+      const deadX = key.x;
+      const deadZ = key.z;
       this.scene.remove(key.rig.group);
       this.keys = this.keys.filter((k) => k !== key);
       this.keysDefeated += 1;
       shooter.kills += 1;
 
-      if (!this.exitUnlocked && this.keysDefeated >= this.keysRequired) {
-        this.exitUnlocked = true;
-        this.world.setExitUnlocked(true);
-        soundEngine.playExitUnlocked();
+      if (this.escapePhase && !this.escapeKeyClaimedWorld) {
+        this.escapeKeyClaimedWorld = true;
+        this.world.spawnDroppedSupply('escape_key', deadX, deadZ);
+        soundEngine.playEscapeKeyFound();
+        this.inputManager.pushNotification(
+          `${shooter.label} DEFEATED A KEY — ESCAPE KEY DROPPED!`,
+          'mission'
+        );
         for (const pl of this.players) {
-          this.showToast(pl, 'EXIT AIRLOCK UNLOCKED!');
+          this.showToast(pl, 'ESCAPE KEY DROPPED ON DECK!');
         }
       } else {
         this.showToast(shooter, `KEY DEFEATED (${this.keysDefeated}/${this.keysRequired})`);
       }
 
+      this.tryUnlockAirlockIfReady();
       this.topUpActiveKeys();
     }
   }
 
+  private getEscapeKeyStatus(): {
+    status: 'unfound' | 'dropped' | 'carried';
+    holderLabel: string | null;
+  } {
+    for (const p of this.players) {
+      if (p.slots.some((s) => s?.type === 'escape_key')) {
+        return { status: 'carried', holderLabel: p.label };
+      }
+    }
+    if (this.escapeKeyClaimedWorld) {
+      return { status: 'dropped', holderLabel: null };
+    }
+    return { status: 'unfound', holderLabel: null };
+  }
+
+  private tryUnlockAirlockIfReady(interactingPlayer?: PlayerEntity): void {
+    if (this.exitUnlocked || this.lanMode === 'client') return;
+    if (!this.escapePhase || this.keysDefeated < this.keysRequired) return;
+
+    const carrier = this.players.find(
+      (pl) => !pl.downed && pl.slots.some((s) => s?.type === 'escape_key')
+    );
+    if (!carrier) return;
+
+    const doorPos = cellToWorld(EXIT_DOOR_CENTER_CELL.col, EXIT_DOOR_CENTER_CELL.row);
+    const carrierNearDoor = Math.hypot(doorPos.x - carrier.x, doorPos.z - carrier.z) < 4.8;
+    const callerHasKey = interactingPlayer
+      ? interactingPlayer.slots.some((s) => s?.type === 'escape_key')
+      : false;
+
+    if (carrierNearDoor || callerHasKey) {
+      this.exitUnlocked = true;
+      this.world.setExitUnlocked(true);
+      soundEngine.playExitUnlocked();
+      this.missionBannerText = 'AIRLOCK OPEN — RUN TO EXTRACTION PAD!';
+      this.missionBannerTimer = 5.0;
+      this.inputManager.pushNotification('EXIT AIRLOCK UNLOCKED BY ESCAPE KEY!', 'mission');
+      for (const pl of this.players) {
+        this.showToast(pl, 'EXIT AIRLOCK UNLOCKED!');
+      }
+    }
+  }
+
   private addItemToInventory(p: PlayerEntity, item: SupplyType): boolean {
-    // Ammo and Battery never consume an inventory slot — applied directly on pickup
     if (item === 'ammo_pickup') {
       p.reserveAmmo += SUPPLY_VALUES.AMMO_PICKUP_BULLETS;
       soundEngine.playPickup('ammo');
@@ -861,14 +1444,36 @@ export class JupiterGameEngine {
       return true;
     }
 
-    // Flashlight takes 1 dedicated slot (anywhere in 0..3)
+    if (item === 'escape_key') {
+      // Deduplicate: ensure only 1 escape_key can ever be held
+      if (this.players.some((pl) => pl.slots.some((s) => s?.type === 'escape_key'))) {
+        this.showToast(p, 'CREW ALREADY CARRIES ESCAPE KEY');
+        return false;
+      }
+      const targetIdx =
+        p.slots[p.activeSlot] === null
+          ? p.activeSlot
+          : p.slots.findIndex((s) => s === null);
+      if (targetIdx === -1) {
+        const dropHint = getControlHintsForDevice(this.getSlotDeviceType(p.id), this.settings.keybinds).dropItem;
+        this.showToast(p, `SLOTS FULL — PRESS [${dropHint}] TO DROP AN ITEM`);
+        return false;
+      }
+      p.slots[targetIdx] = { type: 'escape_key', count: 1 };
+      soundEngine.playEscapeKeyFound();
+      this.inputManager.pushNotification(`${p.label} PICKED UP THE ESCAPE KEY!`, 'mission');
+      this.showToast(p, 'ESCAPE KEY ACQUIRED — REACH SE AIRLOCK!');
+      this.tryUnlockAirlockIfReady(p);
+      return true;
+    }
+
     if (item === 'flashlight') {
       const targetIdx =
         p.slots[p.activeSlot] === null
           ? p.activeSlot
           : p.slots.findIndex((s) => s === null);
       if (targetIdx === -1) {
-        this.showToast(p, 'INVENTORY FULL (4/4 SLOTS)');
+        this.showToast(p, `INVENTORY FULL (${INVENTORY_SLOT_COUNT}/${INVENTORY_SLOT_COUNT} SLOTS)`);
         return false;
       }
       p.slots[targetIdx] = { type: 'flashlight', count: 1 };
@@ -882,7 +1487,6 @@ export class JupiterGameEngine {
       return true;
     }
 
-    // Bandages & Medkits are completely separate items, each stacking 1-64 in 1 slot
     if (item === 'bandage' || item === 'medkit') {
       const existingIdx = p.slots.findIndex(
         (s) => s?.type === item && s.count < MAX_ITEM_STACK
@@ -903,7 +1507,7 @@ export class JupiterGameEngine {
           ? p.activeSlot
           : p.slots.findIndex((s) => s === null);
       if (emptyIdx === -1) {
-        this.showToast(p, 'INVENTORY FULL (4/4 SLOTS)');
+        this.showToast(p, `INVENTORY FULL (${INVENTORY_SLOT_COUNT}/${INVENTORY_SLOT_COUNT} SLOTS)`);
         return false;
       }
       p.slots[emptyIdx] = { type: item, count: 1 };
@@ -969,6 +1573,14 @@ export class JupiterGameEngine {
 
     if (selected.type === 'bandage' || selected.type === 'medkit') {
       this.useSelectedConsumable(p);
+      return;
+    }
+
+    if (selected.type === 'escape_key') {
+      this.tryUnlockAirlockIfReady(p);
+      if (!this.exitUnlocked) {
+        this.showToast(p, 'BRING ESCAPE KEY TO SE AIRLOCK');
+      }
     }
   }
 
@@ -998,7 +1610,7 @@ export class JupiterGameEngine {
     const devType = this.getSlotDeviceType(p.id);
     const hintKey = getControlHintsForDevice(devType, this.settings.keybinds).interact;
 
-    // 1. Check downed teammate revival (requires Bandage or Medkit to be SELECTED!)
+    // 1. Downed teammate revival
     const downedMate = this.findNearestDownedTeammate(p, 2.5);
     if (downedMate) {
       const selected = p.slots[p.activeSlot];
@@ -1019,7 +1631,31 @@ export class JupiterGameEngine {
         : `${downedMate.label} DOWNED — NEED BANDAGE OR MEDKIT`;
     }
 
-    // 2. Security Override Terminal
+    // 2. Mission Stations
+    for (const ms of this.world.missionStations) {
+      const d = Math.hypot(ms.position.x - p.x, ms.position.z - p.z);
+      if (d < 2.5) {
+        const def = MISSION_SEQUENCE.find((m) => m.id === ms.missionId)!;
+        if (ms.completed) {
+          p.prompt = `${def.shortTitle} COMPLETE`;
+        } else if (def.index === this.currentMissionIdx) {
+          p.prompt = `[${hintKey}] ${def.title.toUpperCase()}`;
+          if (interactPressed && this.activePuzzlePlayerId === null) {
+            this.activePuzzlePlayerId = p.id;
+            if (devType === 'keyboard_mouse') {
+              this.releasePointerLock();
+            }
+            this.emitHud();
+          }
+        } else {
+          const activeTitle = MISSION_SEQUENCE[this.currentMissionIdx]?.shortTitle ?? 'MISSION';
+          p.prompt = `OFFLINE — COMPLETE ${activeTitle} FIRST`;
+        }
+        return;
+      }
+    }
+
+    // 3. Security Override Terminal
     if (!this.securityUnlocked) {
       const termDist = Math.hypot(
         this.world.securityTerminalPos.x - p.x,
@@ -1039,11 +1675,11 @@ export class JupiterGameEngine {
       }
     }
 
-    // 3. Open-world supplies
+    // 4. Open-world supplies & dropped pickups (including Escape Key!)
     for (const ws of this.world.worldSupplies) {
       if (ws.collected) continue;
       const d = Math.hypot(ws.position.x - p.x, ws.position.z - p.z);
-      if (d < 2.2) {
+      if (d < 2.3) {
         p.prompt = `[${hintKey}] PICK UP ${SUPPLY_META[ws.type].label}`;
         if (interactPressed) {
           if (this.addItemToInventory(p, ws.type)) {
@@ -1055,7 +1691,7 @@ export class JupiterGameEngine {
       }
     }
 
-    // 4. Searchable Drawer Cabinets (strict single-collection lock)
+    // 5. Searchable Drawer Cabinets (unique Escape Key discovery fallback in Escape Phase!)
     for (const dr of this.world.drawers) {
       const d = Math.hypot(dr.position.x - p.x, dr.position.z - p.z);
       if (d > 2.35) continue;
@@ -1067,7 +1703,22 @@ export class JupiterGameEngine {
           dr.rig.ledMat.color.setHex(0x1f2937);
           dr.rig.ledMat.emissive.setHex(0x000000);
           soundEngine.playDrawerOpen();
-          if (dr.loot && dr.lootMesh) {
+
+          if (this.escapePhase && !this.escapeKeyClaimedWorld && (!dr.loot || dr.loot === 'battery')) {
+            this.escapeKeyClaimedWorld = true;
+            dr.loot = 'escape_key';
+            dr.lootTaken = false;
+            if (dr.lootMesh) dr.rig.itemAnchor.remove(dr.lootMesh);
+            dr.lootMesh = createSupplyPickupModel('escape_key');
+            dr.lootMesh.visible = true;
+            dr.rig.itemAnchor.add(dr.lootMesh);
+            soundEngine.playEscapeKeyFound();
+            this.inputManager.pushNotification(
+              `${p.label} FOUND THE ESCAPE KEY IN A DRAWER!`,
+              'mission'
+            );
+            this.showToast(p, 'FOUND ESCAPE KEY!');
+          } else if (dr.loot && dr.lootMesh) {
             dr.lootMesh.visible = true;
             this.showToast(p, `FOUND ${SUPPLY_META[dr.loot].label}`);
           } else {
@@ -1090,13 +1741,30 @@ export class JupiterGameEngine {
       }
     }
 
-    // 5. Exit Airlock status prompt when nearby (row 4, cols 27..28)
-    const doorPos = cellToWorld(27.5, 4);
+    const doorPos = cellToWorld(EXIT_DOOR_CENTER_CELL.col, EXIT_DOOR_CENTER_CELL.row);
     const doorDist = Math.hypot(doorPos.x - p.x, doorPos.z - p.z);
-    if (!this.exitUnlocked && doorDist < 4.0) {
-      const rem = Math.max(0, this.keysRequired - this.keysDefeated);
-      p.prompt = `AIRLOCK LOCKED — DEFEAT ${rem} MORE KEY${rem === 1 ? '' : 'S'}`;
-    } else if (this.exitUnlocked && doorDist < 4.5 && !isExitZone(p.x, p.z)) {
+    if (!this.exitUnlocked && doorDist < 4.5) {
+      if (!this.escapePhase) {
+        const curMission = MISSION_SEQUENCE[this.currentMissionIdx]?.shortTitle ?? 'MISSIONS';
+        p.prompt = `AIRLOCK SEALED — COMPLETE ${curMission}`;
+      } else {
+        const hasKey = p.slots.some((s) => s?.type === 'escape_key');
+        const rem = Math.max(0, this.keysRequired - this.keysDefeated);
+        if (!hasKey) {
+          const crewHasKey = this.players.some((pl) => pl.slots.some((s) => s?.type === 'escape_key'));
+          p.prompt = crewHasKey
+            ? `WAIT FOR ESCAPE KEY CARRIER${rem > 0 ? ` (${rem} KEYS LEFT)` : ''}`
+            : 'AIRLOCK LOCKED — FIND THE ESCAPE KEY';
+        } else if (rem > 0) {
+          p.prompt = `DEFEAT ${rem} MORE KEY${rem === 1 ? '' : 'S'} TO UNLOCK AIRLOCK`;
+        } else {
+          p.prompt = `[${hintKey}] USE ESCAPE KEY TO UNLOCK AIRLOCK`;
+          if (interactPressed) {
+            this.tryUnlockAirlockIfReady(p);
+          }
+        }
+      }
+    } else if (this.exitUnlocked && doorDist < 4.8 && !isExitZone(p.x, p.z)) {
       p.prompt = 'AIRLOCK OPEN — ENTER EXTRACTION BAY';
     }
   }
@@ -1114,7 +1782,36 @@ export class JupiterGameEngine {
       if (p.muzzleFlashTimer > 0) p.muzzleFlashTimer -= dt;
       p.recoilOffset = THREE.MathUtils.damp(p.recoilOffset, 0, 14, dt);
 
-      const input: PlayerInputFrame = this.inputManager.samplePlayerInput(p.id, dt);
+      if (p.isRemote) {
+        // Smooth interpolation for remote LAN teammates
+        p.x = THREE.MathUtils.damp(p.x, p.remoteTargetX, 16, dt);
+        p.y = THREE.MathUtils.damp(p.y, p.remoteTargetY, 16, dt);
+        p.z = THREE.MathUtils.damp(p.z, p.remoteTargetZ, 16, dt);
+        let diff = p.remoteTargetYaw - p.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        p.yaw += diff * Math.min(1, dt * 16);
+        p.pitch = THREE.MathUtils.damp(p.pitch, p.remoteTargetPitch, 16, dt);
+
+        p.flashlight.intensity = p.flashlightOn && !p.downed && !p.escaped ? 45.0 : 0;
+        if (p.flashlight.intensity > 0) {
+          p.flashlight.position.set(p.x, p.y + 1.56, p.z);
+          _euler.set(p.pitch, p.yaw, 0, 'YXZ');
+          _dir.set(0, 0, -1).applyEuler(_euler).normalize();
+          p.flashlightTarget.position.copy(p.flashlight.position).addScaledVector(_dir, 14);
+        }
+        p.flashlightFill.intensity = 0;
+        p.bounceLight.intensity = 0;
+
+        p.avatar.group.position.set(p.x, p.downed ? -0.45 : p.y, p.z);
+        p.avatar.group.rotation.y = p.yaw;
+        p.avatar.group.rotation.z = p.downed ? Math.PI * 0.44 : 0;
+        p.avatar.headGroup.rotation.x = p.pitch;
+        continue;
+      }
+
+      const sampleIdx = this.lanMode !== 'none' ? 0 : p.id;
+      const input: PlayerInputFrame = this.inputManager.samplePlayerInput(sampleIdx, dt);
 
       if (p.reloading) {
         p.reloadTimer -= dt;
@@ -1131,26 +1828,48 @@ export class JupiterGameEngine {
 
       if (p.fireCooldown > 0) p.fireCooldown -= dt;
 
-      if (!p.downed && !p.escaped) {
-        // Independent Camera Look (Mouse for KB+M slot, Right Stick for Gamepad slot)
+      const puzzleFrozen = this.activePuzzlePlayerId === p.id;
+
+      if (!p.downed && !p.escaped && !puzzleFrozen) {
         p.yaw += input.lookYawDelta;
         p.pitch = THREE.MathUtils.clamp(p.pitch + input.lookPitchDelta, -1.15, 1.15);
 
-        // Slot selection & item swapping (1-4 / Q / Wheel / LB-RB / G / Shift+1-4)
         if (input.swapTargetSlot !== null) {
-          this.swapSlotItems(p, input.swapTargetSlot);
+          if (this.lanMode === 'client') {
+            this.lanCallbacks.onClientAction?.({ type: 'swap_slot', slotIndex: p.id, targetSlot: input.swapTargetSlot });
+          } else {
+            this.swapSlotItems(p, input.swapTargetSlot);
+          }
         } else if (input.swapSlotJust) {
-          this.swapSlotItems(p, p.activeSlot + 1);
+          if (this.lanMode === 'client') {
+            this.lanCallbacks.onClientAction?.({ type: 'swap_slot', slotIndex: p.id, targetSlot: (p.activeSlot + 1) % INVENTORY_SLOT_COUNT });
+          } else {
+            this.swapSlotItems(p, p.activeSlot + 1);
+          }
         } else if (input.directSlotIndex !== null) {
           this.selectSlot(p, input.directSlotIndex);
+          if (this.lanMode === 'client') {
+            this.lanCallbacks.onClientAction?.({ type: 'select_slot', slotIndex: p.id, itemSlot: input.directSlotIndex });
+          }
         } else if (input.cycleSlotJust !== 0) {
-          this.selectSlot(p, p.activeSlot + input.cycleSlotJust);
+          const nextIdx = ((p.activeSlot + input.cycleSlotJust) % INVENTORY_SLOT_COUNT + INVENTORY_SLOT_COUNT) % INVENTORY_SLOT_COUNT;
+          this.selectSlot(p, nextIdx);
+          if (this.lanMode === 'client') {
+            this.lanCallbacks.onClientAction?.({ type: 'select_slot', slotIndex: p.id, itemSlot: nextIdx });
+          }
+        }
+
+        if (input.dropItemJust) {
+          if (this.lanMode === 'client') {
+            this.lanCallbacks.onClientAction?.({ type: 'drop', slotIndex: p.id });
+          } else {
+            this.dropActiveItem(p);
+          }
         }
 
         const heldItem = p.slots[p.activeSlot];
         const holdingGun = heldItem?.type === 'gun';
 
-        // Aim Down Sights (RMB / LT) ONLY works when Gun slot is selected
         p.aiming = holdingGun && input.aimHeld;
         const targetFov = p.aiming ? Math.max(48, this.settings.fov - 12) : this.settings.fov;
         if (Math.abs(p.camera.fov - targetFov) > 0.1) {
@@ -1158,7 +1877,6 @@ export class JupiterGameEngine {
           p.camera.updateProjectionMatrix();
         }
 
-        // Independent Character Movement (WASD / Left Stick)
         const len = Math.hypot(input.moveForward, input.moveRight);
         if (len > 0.01) {
           const normF = input.moveForward / Math.max(1, len);
@@ -1189,7 +1907,6 @@ export class JupiterGameEngine {
           }
         }
 
-        // Jump action (Space / Controller B)
         if (input.jumpJust && p.grounded) {
           p.vy = 6.1;
           p.grounded = false;
@@ -1207,7 +1924,6 @@ export class JupiterGameEngine {
           }
         }
 
-        // Flashlight drains ONLY while actively holding & shining a flashlight
         if (heldItem?.type === 'flashlight' && p.flashlightOn) {
           p.flashlightCharge = Math.max(0, p.flashlightCharge - FLASHLIGHT_DRAIN_PER_SEC * dt);
           if (p.flashlightCharge <= 0) {
@@ -1217,13 +1933,22 @@ export class JupiterGameEngine {
           }
         }
 
-        // Independent item / weapon actions strictly bound to selected slot
         if (input.flashlightJust) this.toggleFlashlight(p);
         if (input.reloadJust && holdingGun) this.startReload(p);
         if (input.cycleWeaponJust) this.cycleWeapon(p, 1);
-        if (input.useItemJust) this.useInventorySlot(p);
+        if (input.useItemJust) {
+          if (this.lanMode === 'client' && (heldItem?.type === 'bandage' || heldItem?.type === 'medkit')) {
+            this.lanCallbacks.onClientAction?.({ type: 'use_item', slotIndex: p.id });
+          } else {
+            this.useInventorySlot(p);
+          }
+        }
 
-        this.updatePlayerInteraction(p, input.interactJust);
+        if (this.lanMode === 'client') {
+          this.updatePlayerInteractionPromptOnly(p, input.interactJust);
+        } else {
+          this.updatePlayerInteraction(p, input.interactJust);
+        }
 
         const activeNow = p.slots[p.activeSlot];
         if (activeNow?.type === 'gun') {
@@ -1234,12 +1959,33 @@ export class JupiterGameEngine {
         } else if (activeNow?.type === 'flashlight') {
           if (input.fireJust) this.toggleFlashlight(p);
         } else if (activeNow?.type === 'bandage' || activeNow?.type === 'medkit') {
-          if (input.fireJust) this.useSelectedConsumable(p);
+          if (input.fireJust) {
+            if (this.lanMode === 'client') {
+              this.lanCallbacks.onClientAction?.({ type: 'use_item', slotIndex: p.id });
+            } else {
+              this.useSelectedConsumable(p);
+            }
+          }
         }
 
-        if (this.exitUnlocked && isExitZone(p.x, p.z)) {
+        // Auto-breach airlock if carrier brings Escape Key right up to the door after meeting requirements
+        if (this.lanMode !== 'client') {
+          this.tryUnlockAirlockIfReady(p);
+        }
+
+        if (this.lanMode !== 'client' && this.exitUnlocked && isExitZone(p.x, p.z)) {
           p.escaped = true;
-          this.showToast(p, 'EXTRACTED!');
+          this.escapeOrder.push(p.id);
+          p.escapeRank = this.escapeOrder.length;
+          p.escapeTime = this.elapsedSeconds;
+          soundEngine.playPickup('heal');
+          this.showToast(p, `EXTRACTED (#${p.escapeRank})!`);
+        }
+      } else if (puzzleFrozen) {
+        p.aiming = false;
+        p.prompt = 'INTERACTING WITH STATION TERMINAL...';
+        if (input.jumpJust) {
+          this.closeMissionPuzzle();
         }
       } else if (p.downed) {
         p.aiming = false;
@@ -1249,7 +1995,6 @@ export class JupiterGameEngine {
         p.prompt = 'EXTRACTED';
       }
 
-      // Prompt unassigned controller slots clearly
       const slotInfo = joinedSlots[p.id];
       if (!slotInfo && !p.prompt) {
         p.prompt = `SLOT ${p.label}: PRESS ANY BUTTON ON CONTROLLER TO JOIN`;
@@ -1257,7 +2002,6 @@ export class JupiterGameEngine {
         p.prompt = `${p.label} CONTROLLER DISCONNECTED — RECONNECT TO RESUME`;
       }
 
-      // Sync Camera
       const bobY = p.downed ? 0.52 : 1.62 + Math.sin(p.bobPhase) * 0.032;
       p.camera.position.set(p.x, p.y + bobY, p.z);
       const shake = p.damageFlash * 0.05;
@@ -1266,7 +2010,6 @@ export class JupiterGameEngine {
       p.camera.rotation.x = p.downed ? -0.35 : p.pitch + p.recoilOffset * 0.45;
       p.camera.rotation.z = p.downed ? 0.42 : 0;
 
-      // Sync Viewmodel strictly to currently selected slot item
       const activeSlotItem = p.slots[p.activeSlot];
       const activeType = activeSlotItem?.type ?? null;
       const litFlashlight = this.isHoldingFlashlightLit(p);
@@ -1279,6 +2022,7 @@ export class JupiterGameEngine {
       p.flashlightViewmodel.lensMat.emissiveIntensity = litFlashlight ? 2.2 : 0.08;
       p.bandageViewmodel.visible = activeType === 'bandage';
       p.medkitViewmodel.visible = activeType === 'medkit';
+      p.escapeKeyViewmodel.visible = activeType === 'escape_key';
 
       const reloadDrop = p.reloading
         ? Math.sin((p.reloadTimer / WEAPON_SPECS[p.weapon].reloadTime) * Math.PI) * 0.16
@@ -1295,35 +2039,48 @@ export class JupiterGameEngine {
       activeVm.muzzleFlash.visible = activeType === 'gun' && p.muzzleFlashTimer > 0;
       activeVm.muzzleFlash.rotation.z += 0.8;
 
-      // High-visibility directional Flashlight beam (active ONLY when Flashlight slot is held & ON)
       if (litFlashlight) {
         const lowFlicker =
           p.flashlightCharge < 15 && Math.sin(this.elapsedSeconds * 31 + p.id) > 0.72 ? 0.3 : 1.0;
         p.flashlight.intensity = 68.0 * lowFlicker;
         p.flashlight.position.copy(p.camera.position);
 
-        p.flashlightFill.intensity = 20.0 * lowFlicker;
+        const skipSecondaryLights = this.settings.graphicsPreset === 'low';
+        p.flashlightFill.intensity = skipSecondaryLights ? 0 : 20.0 * lowFlicker;
         p.flashlightFill.position.copy(p.camera.position);
 
         _euler.set(p.pitch, p.yaw, 0, 'YXZ');
         _dir.set(0, 0, -1).applyEuler(_euler).normalize();
         p.flashlightTarget.position.copy(p.camera.position).addScaledVector(_dir, 14);
 
-        _raycaster.set(p.camera.position, _dir);
-        _raycaster.near = 0.2;
-        _raycaster.far = 40;
-        const wallHit = _raycaster.intersectObjects(this.world.wallMeshes, false);
-        if (wallHit.length > 0) {
-          const hitDist = Math.max(0.5, wallHit[0].distance - 0.55);
-          p.bounceLight.position.copy(p.camera.position).addScaledVector(_dir, hitDist);
-          p.bounceLight.intensity = 11.5 * lowFlicker * Math.max(0.35, 1 - hitDist / 38);
-          p.flashlight.distance = Math.min(42, wallHit[0].distance + 2.2);
-          p.flashlightFill.distance = Math.min(24, wallHit[0].distance + 1.8);
+        if (skipSecondaryLights) {
+          p.bounceLight.intensity = 0;
+          p.flashlight.distance = 40;
         } else {
-          p.bounceLight.position.copy(p.camera.position).addScaledVector(_dir, 18);
-          p.bounceLight.intensity = 4.2 * lowFlicker;
-          p.flashlight.distance = 42;
-          p.flashlightFill.distance = 22;
+          // Fast O(1) DDA grid raymarch for bounced flashlight spill
+          const wallDist = raycastGridDistance(
+            p.camera.position.x,
+            p.camera.position.y,
+            p.camera.position.z,
+            _dir.x,
+            _dir.y,
+            _dir.z,
+            40,
+            this.exitUnlocked,
+            this.securityUnlocked
+          );
+          if (wallDist < 39.9) {
+            const hitDist = Math.max(0.5, wallDist - 0.55);
+            p.bounceLight.position.copy(p.camera.position).addScaledVector(_dir, hitDist);
+            p.bounceLight.intensity = 11.5 * lowFlicker * Math.max(0.35, 1 - hitDist / 38);
+            p.flashlight.distance = Math.min(42, wallDist + 2.2);
+            p.flashlightFill.distance = Math.min(24, wallDist + 1.8);
+          } else {
+            p.bounceLight.position.copy(p.camera.position).addScaledVector(_dir, 18);
+            p.bounceLight.intensity = 4.2 * lowFlicker;
+            p.flashlight.distance = 42;
+            p.flashlightFill.distance = 22;
+          }
         }
       } else {
         p.flashlight.intensity = 0;
@@ -1331,7 +2088,6 @@ export class JupiterGameEngine {
         p.bounceLight.intensity = 0;
       }
 
-      // Sync teammate 3rd-person survivor avatar
       p.avatar.group.position.set(p.x, p.downed ? -0.45 : p.y, p.z);
       p.avatar.group.rotation.y = p.yaw;
       p.avatar.group.rotation.z = p.downed ? Math.PI * 0.44 : 0;
@@ -1347,7 +2103,9 @@ export class JupiterGameEngine {
       [0, 1],
       [0, -1],
     ];
-    const open = dirs.filter(([dc, dr]) => !isWallCell(cell.col + dc, cell.row + dr, this.exitUnlocked, this.securityUnlocked));
+    const open = dirs.filter(([dc, dr]) =>
+      !isWallCell(cell.col + dc, cell.row + dr, this.exitUnlocked, this.securityUnlocked)
+    );
     if (open.length === 0) return cellToWorld(cell.col, cell.row);
     const pick = open[Math.floor(Math.random() * open.length)];
     return cellToWorld(cell.col + pick[0], cell.row + pick[1]);
@@ -1356,11 +2114,39 @@ export class JupiterGameEngine {
   private updateKeys(dt: number): void {
     const livingPlayers = this.players.filter((pl) => !pl.downed && !pl.escaped);
 
+    if (this.lanMode === 'client') {
+      // On LAN clients, smoothly animate & interpolate remote authoritative Key entities
+      for (const k of this.keys) {
+        k.bobPhase += dt * 4.8;
+        k.rig.eyeMat.emissive.setHex(k.state === 'roam' ? 0xffffff : 0xff2e2e);
+        k.rig.bowGroup.rotation.z = Math.sin(k.bobPhase * 0.7) * 0.08;
+        k.rig.coreGroup.position.y = 0.25 + Math.sin(k.bobPhase) * 0.08;
+        const swing = Math.sin(k.bobPhase * 1.45) * (k.state === 'chase' ? 0.62 : 0.22);
+        k.rig.leftArm.rotation.x = swing;
+        k.rig.rightArm.rotation.x = -swing;
+        k.rig.group.position.x = THREE.MathUtils.damp(k.rig.group.position.x, k.x, 14, dt);
+        k.rig.group.position.z = THREE.MathUtils.damp(k.rig.group.position.z, k.z, 14, dt);
+        k.rig.group.rotation.y = k.yaw;
+      }
+      const listeners: AudioListenerPose[] = livingPlayers
+        .filter((pl) => !pl.isRemote)
+        .map((pl) => ({ x: pl.x, z: pl.z, yaw: pl.yaw }));
+      const spatialKeys: SpatialKeyPose[] = this.keys.map((k) => ({
+        id: k.id,
+        x: k.x,
+        z: k.z,
+        activeChasing: k.state === 'chase' || k.state === 'windup',
+      }));
+      soundEngine.updateKeySpatialAudio(listeners, spatialKeys, dt, this.phase === 'playing');
+      return;
+    }
+
     for (const k of this.keys) {
       k.bobPhase += dt * 4.8;
       if (k.attackCooldown > 0) k.attackCooldown -= dt;
       if (k.alertCooldown > 0) k.alertCooldown -= dt;
       if (k.hitFlashTimer > 0) k.hitFlashTimer -= dt;
+      if (k.pathCooldown > 0) k.pathCooldown -= dt;
 
       if (k.freezeTimer > 0) {
         k.freezeTimer -= dt;
@@ -1382,7 +2168,6 @@ export class JupiterGameEngine {
       }
       k.rig.bowGroup.rotation.z = Math.sin(k.bobPhase * 0.7) * 0.08;
 
-      // Responsive multi-player detection
       let spottedPlayer: PlayerEntity | null = null;
       let spottedDist = Infinity;
 
@@ -1462,43 +2247,58 @@ export class JupiterGameEngine {
         ) {
           moveTargetX = targetPlayer.x;
           moveTargetZ = targetPlayer.z;
+          k.pathTargetX = moveTargetX;
+          k.pathTargetZ = moveTargetZ;
         } else {
-          const nextStep = findNextPathTarget(
-            k.x,
-            k.z,
-            targetPlayer.x,
-            targetPlayer.z,
-            this.exitUnlocked,
-            this.securityUnlocked
-          );
-          moveTargetX = nextStep.x;
-          moveTargetZ = nextStep.z;
+          if (k.pathCooldown <= 0 || Math.hypot(k.pathTargetX - k.x, k.pathTargetZ - k.z) < 0.65) {
+            const nextStep = findNextPathTarget(
+              k.x,
+              k.z,
+              targetPlayer.x,
+              targetPlayer.z,
+              this.exitUnlocked,
+              this.securityUnlocked
+            );
+            k.pathTargetX = nextStep.x;
+            k.pathTargetZ = nextStep.z;
+            k.pathCooldown = 0.24;
+          }
+          moveTargetX = k.pathTargetX;
+          moveTargetZ = k.pathTargetZ;
         }
       } else {
         const patrolPos = cellToWorld(k.patrolCell.col, k.patrolCell.row);
         if (Math.hypot(patrolPos.x - k.x, patrolPos.z - k.z) < 1.45) {
           k.patrolCell = KEY_SPAWN_CELLS[Math.floor(Math.random() * KEY_SPAWN_CELLS.length)];
+          k.pathCooldown = 0;
         }
-        const nextStep = findNextPathTarget(
-          k.x,
-          k.z,
-          patrolPos.x,
-          patrolPos.z,
-          this.exitUnlocked,
-          this.securityUnlocked
-        );
-        moveTargetX = nextStep.x;
-        moveTargetZ = nextStep.z;
+        if (k.pathCooldown <= 0 || Math.hypot(k.pathTargetX - k.x, k.pathTargetZ - k.z) < 0.65) {
+          const nextStep = findNextPathTarget(
+            k.x,
+            k.z,
+            patrolPos.x,
+            patrolPos.z,
+            this.exitUnlocked,
+            this.securityUnlocked
+          );
+          k.pathTargetX = nextStep.x;
+          k.pathTargetZ = nextStep.z;
+          k.pathCooldown = 0.32;
+        }
+        moveTargetX = k.pathTargetX;
+        moveTargetZ = k.pathTargetZ;
       }
 
-      // If stuck on a corner, steer toward an open neighbor cell center
       if (k.stuckTimer > 0.32) {
         const unstick = this.pickWalkableNeighborCenter(k.x, k.z);
         moveTargetX = unstick.x;
         moveTargetZ = unstick.z;
+        k.pathTargetX = unstick.x;
+        k.pathTargetZ = unstick.z;
         if (k.stuckTimer > 0.75) {
           k.patrolCell = KEY_SPAWN_CELLS[Math.floor(Math.random() * KEY_SPAWN_CELLS.length)];
           k.stuckTimer = 0;
+          k.pathCooldown = 0;
         }
       }
 
@@ -1543,12 +2343,9 @@ export class JupiterGameEngine {
       k.rig.rightArm.rotation.x = -swing;
     }
 
-    // Update spatial 3D "KEYS KEYS KEYS" + TV-static audio
-    const listeners: AudioListenerPose[] = livingPlayers.map((pl) => ({
-      x: pl.x,
-      z: pl.z,
-      yaw: pl.yaw,
-    }));
+    const listeners: AudioListenerPose[] = livingPlayers
+      .filter((pl) => !pl.isRemote)
+      .map((pl) => ({ x: pl.x, z: pl.z, yaw: pl.yaw }));
     const spatialKeys: SpatialKeyPose[] = this.keys.map((k) => ({
       id: k.id,
       x: k.x,
@@ -1559,7 +2356,7 @@ export class JupiterGameEngine {
   }
 
   private damagePlayer(p: PlayerEntity, amount: number): void {
-    if (p.downed || p.escaped) return;
+    if (p.downed || p.escaped || this.lanMode === 'client') return;
     p.hp = Math.max(0, p.hp - amount);
     p.damageFlash = 1.0;
     soundEngine.playPlayerHurt();
@@ -1567,47 +2364,66 @@ export class JupiterGameEngine {
     if (p.hp <= 0) {
       p.downed = true;
       p.flashlightOn = false;
+      if (this.activePuzzlePlayerId === p.id) {
+        this.activePuzzlePlayerId = null;
+      }
+      const keyIdx = p.slots.findIndex((s) => s?.type === 'escape_key');
+      if (keyIdx !== -1) {
+        p.slots[keyIdx] = null;
+        this.world.spawnDroppedSupply('escape_key', p.x + 0.45, p.z + 0.45);
+        this.inputManager.pushNotification(
+          `ESCAPE KEY DROPPED BY ${p.label}!`,
+          'warn'
+        );
+      }
       this.showToast(p, 'CRITICAL — DOWNED!');
     }
   }
 
   private checkEndConditions(): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' || this.lanMode === 'client') return;
 
     const standing = this.players.filter((pl) => !pl.downed && !pl.escaped);
     const escaped = this.players.filter((pl) => pl.escaped);
 
     if (escaped.length > 0 && standing.length === 0) {
       this.phase = 'victory';
+      this.activePuzzlePlayerId = null;
       this.releasePointerLock();
       soundEngine.silenceAllKeyVoices();
       soundEngine.playOutcome(true);
+      if (this.lanMode === 'host') {
+        this.lanCallbacks.onHostMatchState?.(this.buildNetMatchState());
+      }
       this.emitHud();
       return;
     }
 
     if (standing.length === 0 && escaped.length === 0) {
       this.phase = 'gameover';
+      this.activePuzzlePlayerId = null;
       this.releasePointerLock();
       soundEngine.silenceAllKeyVoices();
       soundEngine.playOutcome(false);
+      if (this.lanMode === 'host') {
+        this.lanCallbacks.onHostMatchState?.(this.buildNetMatchState());
+      }
       this.emitHud();
     }
   }
 
   private updateParticles(dt: number): void {
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const pt = this.particles[i];
+    for (let i = 0; i < this.particlePool.length; i++) {
+      const pt = this.particlePool[i];
+      if (!pt.active) continue;
       pt.life -= dt;
       if (pt.life <= 0) {
-        this.scene.remove(pt.mesh);
-        pt.mesh.geometry.dispose();
-        (pt.mesh.material as THREE.Material).dispose();
-        this.particles.splice(i, 1);
+        pt.active = false;
+        pt.mesh.visible = false;
         continue;
       }
       const posAttr = pt.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
-      for (let j = 0; j < posAttr.count; j++) {
+      for (let j = 0; j < pt.activeCount; j++) {
         const vx = pt.velocities[j * 3];
         const vy = pt.velocities[j * 3 + 1] - 6.0 * dt;
         const vz = pt.velocities[j * 3 + 2];
@@ -1620,12 +2436,12 @@ export class JupiterGameEngine {
         );
       }
       posAttr.needsUpdate = true;
-      (pt.mesh.material as THREE.PointsMaterial).opacity = pt.life / pt.maxLife;
+      pt.mat.opacity = pt.life / pt.maxLife;
     }
   }
 
   private getViewportRects(count: PlayerCount, totalW: number, totalH: number) {
-    if (count === 1) {
+    if (count === 1 || this.lanMode !== 'none') {
       return [{ x: 0, y: 0, w: totalW, h: totalH, leftPct: 0, topPct: 0, widthPct: 100, heightPct: 100 }];
     }
     if (count === 2) {
@@ -1648,24 +2464,68 @@ export class JupiterGameEngine {
     return rects;
   }
 
+  private updateKeyLodsAndCulling(cam: THREE.PerspectiveCamera, maxDist: number): void {
+    const maxDistSq = (maxDist + 8) * (maxDist + 8);
+    for (let i = 0; i < this.keys.length; i++) {
+      const k = this.keys[i];
+      const dx = k.x - cam.position.x;
+      const dz = k.z - cam.position.z;
+      const visible = dx * dx + dz * dz <= maxDistSq;
+      k.rig.group.visible = visible;
+      if (visible) k.rig.lod.update(cam);
+    }
+  }
+
   private renderScene(): void {
     const w = this.renderer.domElement.clientWidth || window.innerWidth;
     const h = this.renderer.domElement.clientHeight || window.innerHeight;
+    const presetCfg = GRAPHICS_PRESETS[this.settings.graphicsPreset] ?? GRAPHICS_PRESETS.medium;
+    const maxLights = presetCfg.maxLightsPerViewport;
 
-    if (!this.isSoftwareGl) {
+    if (!this.isSoftwareGl && this.settings.shadowsEnabled) {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
     if (this.phase === 'menu' || this.players.length === 0) {
+      this.updateKeyLodsAndCulling(this.menuCamera, this.settings.renderDistance);
+      this.world.assignLightsForCamera(
+        this.menuCamera.position.x,
+        this.menuCamera.position.z,
+        false,
+        maxLights,
+        this.elapsedSeconds
+      );
       this.renderer.setScissorTest(false);
       this.renderer.setViewport(0, 0, w, h);
       this.renderer.render(this.scene, this.menuCamera);
       return;
     }
 
+    if (this.lanMode !== 'none') {
+      const localP = this.players[this.lanLocalSlotIndex] ?? this.players[0];
+      if (!localP) return;
+      localP.camera.aspect = w / Math.max(1, h);
+      localP.camera.updateProjectionMatrix();
+      for (let j = 0; j < this.players.length; j++) {
+        this.players[j].viewmodelRoot.visible = j === localP.id && !localP.downed && !localP.escaped;
+        this.players[j].avatar.group.visible = j !== localP.id;
+      }
+      this.updateKeyLodsAndCulling(localP.camera, this.settings.renderDistance);
+      this.world.assignLightsForCamera(
+        localP.x,
+        localP.z,
+        this.escapePhase,
+        maxLights,
+        this.elapsedSeconds
+      );
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, w, h);
+      this.renderer.render(this.scene, localP.camera);
+      return;
+    }
+
     const viewports = this.getViewportRects(this.playerCount, w, h);
     this.renderer.setScissorTest(true);
-
     this.renderer.setScissor(0, 0, w, h);
     this.renderer.setViewport(0, 0, w, h);
     this.renderer.clear();
@@ -1681,11 +2541,329 @@ export class JupiterGameEngine {
         this.players[j].avatar.group.visible = j !== i;
       }
 
+      this.updateKeyLodsAndCulling(p.camera, this.settings.renderDistance);
+      this.world.assignLightsForCamera(
+        p.x,
+        p.z,
+        this.escapePhase,
+        maxLights,
+        this.elapsedSeconds
+      );
+
       this.renderer.setViewport(vp.x, vp.y, vp.w, vp.h);
       this.renderer.setScissor(vp.x, vp.y, vp.w, vp.h);
       this.renderer.render(this.scene, p.camera);
     }
     this.renderer.setScissorTest(false);
+  }
+
+  private getCurrentMissionProgress(): { done: number; max: number } {
+    if (this.currentMissionIdx === 0) {
+      return { done: this.wireMatched.filter(Boolean).length, max: 4 };
+    }
+    if (this.currentMissionIdx === 1) {
+      return {
+        done: this.commsBands.filter((b, i) => Math.abs(b - this.commsTargets[i]) <= 6).length,
+        max: 3,
+      };
+    }
+    if (this.currentMissionIdx === 2) {
+      return { done: this.exitValves.filter(Boolean).length, max: 4 };
+    }
+    return { done: 3, max: 3 };
+  }
+
+  // =========================================================================
+  // REAL LAN MULTIPLAYER STATE SERIALIZATION & CLIENT RECONCILIATION
+  // =========================================================================
+
+  private updatePlayerInteractionPromptOnly(p: PlayerEntity, interactPressed: boolean): void {
+    p.prompt = null;
+    if (p.downed || p.escaped) return;
+    const devType = this.getSlotDeviceType(0);
+    const hintKey = getControlHintsForDevice(devType, this.settings.keybinds).interact;
+
+    for (const ms of this.world.missionStations) {
+      if (Math.hypot(ms.position.x - p.x, ms.position.z - p.z) < 2.5) {
+        const def = MISSION_SEQUENCE.find((m) => m.id === ms.missionId)!;
+        if (ms.completed) p.prompt = `${def.shortTitle} COMPLETE`;
+        else if (def.index === this.currentMissionIdx) {
+          p.prompt = `[${hintKey}] ${def.title.toUpperCase()}`;
+          if (interactPressed && this.activePuzzlePlayerId === null) {
+            this.activePuzzlePlayerId = p.id;
+            if (devType === 'keyboard_mouse') this.releasePointerLock();
+            this.emitHud();
+          }
+        } else {
+          p.prompt = `OFFLINE — COMPLETE ${MISSION_SEQUENCE[this.currentMissionIdx]?.shortTitle ?? 'MISSION'} FIRST`;
+        }
+        return;
+      }
+    }
+
+    if (interactPressed) {
+      this.lanCallbacks.onClientAction?.({ type: 'interact', slotIndex: p.id });
+    }
+
+    if (!this.securityUnlocked && Math.hypot(this.world.securityTerminalPos.x - p.x, this.world.securityTerminalPos.z - p.z) < 2.35) {
+      p.prompt = `[${hintKey}] OVERRIDE SECURITY ARMORY LOCK`;
+      return;
+    }
+    for (const ws of this.world.worldSupplies) {
+      if (!ws.collected && Math.hypot(ws.position.x - p.x, ws.position.z - p.z) < 2.3) {
+        p.prompt = `[${hintKey}] PICK UP ${SUPPLY_META[ws.type].label}`;
+        return;
+      }
+    }
+    for (const dr of this.world.drawers) {
+      if (Math.hypot(dr.position.x - p.x, dr.position.z - p.z) <= 2.35) {
+        if (!dr.opened) p.prompt = `[${hintKey}] SEARCH DRAWER`;
+        else if (dr.loot && !dr.lootTaken) p.prompt = `[${hintKey}] TAKE ${SUPPLY_META[dr.loot].label}`;
+        else p.prompt = 'DRAWER ALREADY SEARCHED (EMPTY)';
+        return;
+      }
+    }
+  }
+
+  public applyRemotePlayerPose(pose: NetPlayerPose): void {
+    const target = this.players[pose.slotIndex];
+    if (!target || !target.isRemote) return;
+    target.remoteTargetX = pose.x;
+    target.remoteTargetY = pose.y;
+    target.remoteTargetZ = pose.z;
+    target.remoteTargetYaw = pose.yaw;
+    target.remoteTargetPitch = pose.pitch;
+    target.flashlightOn = pose.flashlightOn;
+    target.weapon = pose.weapon;
+  }
+
+  public applyRemoteClientAction(action: LanGameAction): void {
+    if (this.lanMode !== 'host') return;
+    const p = this.players[action.slotIndex];
+    if (!p) return;
+
+    if (action.type === 'fire') {
+      p.weapon = action.weapon;
+      this.fireWeapon(p, action.yaw, action.pitch);
+    } else if (action.type === 'interact') {
+      this.updatePlayerInteraction(p, true);
+    } else if (action.type === 'drop') {
+      this.dropActiveItem(p);
+    } else if (action.type === 'use_item') {
+      this.useInventorySlot(p);
+    } else if (action.type === 'select_slot') {
+      this.selectSlot(p, action.itemSlot);
+    } else if (action.type === 'swap_slot') {
+      this.swapSlotItems(p, action.targetSlot);
+    } else if (action.type === 'puzzle_wire') {
+      this.executeWirePuzzle(action.leftIdx, action.rightIdx);
+    } else if (action.type === 'puzzle_comms') {
+      this.executeCommsBandPuzzle(action.bandIdx, action.val);
+    } else if (action.type === 'puzzle_valve') {
+      this.executeExitValvePuzzle(action.valveIdx);
+    }
+  }
+
+  public buildNetMatchState(): NetMatchState {
+    const keys: NetKeyPose[] = this.keys.map((k) => ({
+      id: k.id,
+      x: +k.x.toFixed(2),
+      z: +k.z.toFixed(2),
+      yaw: +k.yaw.toFixed(2),
+      hp: k.hp,
+      state: k.state,
+    }));
+
+    const players: NetPlayerPose[] = this.players.map((p) => ({
+      slotIndex: p.id,
+      username: p.label,
+      x: +p.x.toFixed(2),
+      y: +p.y.toFixed(2),
+      z: +p.z.toFixed(2),
+      yaw: +p.yaw.toFixed(3),
+      pitch: +p.pitch.toFixed(3),
+      hp: Math.ceil(p.hp),
+      downed: p.downed,
+      escaped: p.escaped,
+      escapeRank: p.escapeRank,
+      escapeTime: p.escapeTime,
+      flashlightOn: p.flashlightOn,
+      flashlightCharge: Math.round(p.flashlightCharge),
+      weapon: p.weapon,
+      activeItemType: p.slots[p.activeSlot]?.type ?? null,
+      activeSlot: p.activeSlot,
+      slots: p.slots.map((s) => (s ? { ...s } : null)),
+      reserveAmmo: p.reserveAmmo,
+      kills: p.kills,
+    }));
+
+    return {
+      roomId: this.lanRoomId ?? '',
+      phase: this.phase,
+      elapsedSeconds: +this.elapsedSeconds.toFixed(1),
+      keysDefeated: this.keysDefeated,
+      keysRequired: this.keysRequired,
+      securityUnlocked: this.securityUnlocked,
+      exitUnlocked: this.exitUnlocked,
+      currentMissionIdx: this.currentMissionIdx,
+      escapePhase: this.escapePhase,
+      escapeKeyClaimedWorld: this.escapeKeyClaimedWorld,
+      escapeOrder: [...this.escapeOrder],
+      wireMatched: [...this.wireMatched],
+      commsBands: [...this.commsBands],
+      commsTargets: [...this.commsTargets],
+      exitValves: [...this.exitValves],
+      openedDrawerIds: this.world.drawers.filter((d) => d.opened).map((d) => d.id),
+      takenDrawerIds: this.world.drawers.filter((d) => d.lootTaken).map((d) => d.id),
+      collectedSupplyIds: this.world.worldSupplies
+        .filter((ws) => !ws.isDrop && ws.collected)
+        .map((ws) => ws.id),
+      droppedSupplies: this.world.worldSupplies
+        .filter((ws) => ws.isDrop && !ws.collected)
+        .map((ws) => ({ id: ws.id, type: ws.type, x: +ws.position.x.toFixed(2), z: +ws.position.z.toFixed(2) })),
+      players,
+      keys,
+    };
+  }
+
+  public applyNetMatchState(state: NetMatchState): void {
+    if (this.lanMode !== 'client') return;
+
+    this.keysDefeated = state.keysDefeated;
+    this.keysRequired = state.keysRequired;
+    if (this.securityUnlocked !== state.securityUnlocked) {
+      this.securityUnlocked = state.securityUnlocked;
+      this.world.setSecurityUnlocked(state.securityUnlocked);
+    }
+    if (this.exitUnlocked !== state.exitUnlocked) {
+      this.exitUnlocked = state.exitUnlocked;
+      this.world.setExitUnlocked(state.exitUnlocked);
+      if (state.exitUnlocked) soundEngine.playExitUnlocked();
+    }
+
+    if (state.currentMissionIdx > this.currentMissionIdx) {
+      this.activePuzzlePlayerId = null;
+      soundEngine.playMissionComplete();
+    }
+    this.currentMissionIdx = state.currentMissionIdx;
+    if (state.escapePhase && !this.escapePhase) {
+      this.triggerEscapePhase();
+    }
+    this.escapePhase = state.escapePhase;
+    this.escapeKeyClaimedWorld = state.escapeKeyClaimedWorld;
+    this.escapeOrder = [...state.escapeOrder];
+    this.wireMatched = [...state.wireMatched];
+    this.commsBands = [...state.commsBands];
+    this.commsTargets = [...state.commsTargets];
+    this.exitValves = [...state.exitValves];
+
+    this.world.setMissionProgressVisual('electrical', this.wireMatched.filter(Boolean).length, this.currentMissionIdx > 0);
+    this.world.setMissionProgressVisual('comms', this.commsBands.filter((b, i) => Math.abs(b - this.commsTargets[i]) <= 6).length, this.currentMissionIdx > 1);
+    this.world.setMissionProgressVisual('exit_repair', this.exitValves.filter(Boolean).length, this.currentMissionIdx > 2);
+
+    const openedSet = new Set(state.openedDrawerIds);
+    const takenSet = new Set(state.takenDrawerIds);
+    for (const dr of this.world.drawers) {
+      if (openedSet.has(dr.id) && !dr.opened) {
+        dr.opened = true;
+        dr.rig.ledMat.color.setHex(0x1f2937);
+        dr.rig.ledMat.emissive.setHex(0x000000);
+        if (dr.lootMesh) dr.lootMesh.visible = !takenSet.has(dr.id);
+      }
+      if (takenSet.has(dr.id) && !dr.lootTaken) {
+        dr.lootTaken = true;
+        if (dr.lootMesh) dr.lootMesh.visible = false;
+      }
+    }
+
+    const colSet = new Set(state.collectedSupplyIds);
+    for (const ws of this.world.worldSupplies) {
+      if (!ws.isDrop && colSet.has(ws.id)) {
+        ws.collected = true;
+        ws.mesh.visible = false;
+      }
+    }
+
+    // Reconcile dropped supplies (e.g. Escape Key or dropped torches/heals)
+    const activeDropIds = new Set(state.droppedSupplies.map((d) => d.id));
+    for (const ws of this.world.worldSupplies) {
+      if (ws.isDrop && !activeDropIds.has(ws.id)) {
+        ws.collected = true;
+        ws.mesh.visible = false;
+      }
+    }
+    for (const ds of state.droppedSupplies) {
+      const exists = this.world.worldSupplies.some(
+        (ws) => ws.isDrop && !ws.collected && Math.hypot(ws.position.x - ds.x, ws.position.z - ds.z) < 0.25
+      );
+      if (!exists) {
+        this.world.spawnDroppedSupply(ds.type, ds.x, ds.z);
+      }
+    }
+
+    // Reconcile players
+    for (const np of state.players) {
+      const pl = this.players[np.slotIndex];
+      if (!pl) continue;
+      pl.hp = np.hp;
+      pl.downed = np.downed;
+      pl.escaped = np.escaped;
+      pl.escapeRank = np.escapeRank;
+      pl.escapeTime = np.escapeTime;
+      pl.kills = np.kills;
+      if (Array.isArray(np.slots)) {
+        pl.slots = np.slots.map((s) => (s ? { ...s } : null));
+      }
+      if (typeof np.reserveAmmo === 'number') {
+        pl.reserveAmmo = np.reserveAmmo;
+      }
+      if (typeof np.flashlightCharge === 'number' && Math.abs(pl.flashlightCharge - np.flashlightCharge) > 2) {
+        pl.flashlightCharge = np.flashlightCharge;
+      }
+      if (pl.isRemote) {
+        pl.remoteTargetX = np.x;
+        pl.remoteTargetY = np.y;
+        pl.remoteTargetZ = np.z;
+        pl.remoteTargetYaw = np.yaw;
+        pl.remoteTargetPitch = np.pitch;
+        pl.flashlightOn = np.flashlightOn;
+        pl.weapon = np.weapon;
+      }
+    }
+
+    // Reconcile Key enemies cleanly by ID
+    const incomingMap = new Map(state.keys.map((k) => [k.id, k]));
+    for (let i = this.keys.length - 1; i >= 0; i--) {
+      const k = this.keys[i];
+      if (!incomingMap.has(k.id)) {
+        this.scene.remove(k.rig.group);
+        this.keys.splice(i, 1);
+      }
+    }
+    for (const nk of state.keys) {
+      const existing = this.keys.find((k) => k.id === nk.id);
+      if (existing) {
+        existing.x = nk.x;
+        existing.z = nk.z;
+        existing.yaw = nk.yaw;
+        existing.hp = nk.hp;
+        existing.state = nk.state;
+      } else {
+        this.spawnKeyAt({ x: nk.x, z: nk.z }, nk.state === 'roam' ? 'roam' : 'chase', null, nk.id);
+      }
+    }
+
+    if (state.phase === 'victory' || state.phase === 'gameover') {
+      if (this.phase !== state.phase) {
+        this.phase = state.phase;
+        this.activePuzzlePlayerId = null;
+        this.releasePointerLock();
+        soundEngine.silenceAllKeyVoices();
+        soundEngine.playOutcome(state.phase === 'victory');
+      }
+    }
+
+    this.emitHud();
   }
 
   private emitHud(): void {
@@ -1694,19 +2872,34 @@ export class JupiterGameEngine {
     const viewports = this.getViewportRects(this.playerCount, w, h);
     const joinedSlots = this.inputManager.getJoinedSlots();
 
+    const exitTarget = this.exitUnlocked
+      ? cellToWorld(EXIT_PAD_CENTER_CELL.col, EXIT_PAD_CENTER_CELL.row)
+      : cellToWorld(EXIT_DOOR_CENTER_CELL.col, EXIT_DOOR_CENTER_CELL.row);
+
     const playerSnapshots: PlayerHudSnapshot[] = this.players.map((p, idx) => {
-      const slot = joinedSlots[idx];
+      const slot = this.lanMode !== 'none' ? joinedSlots[0] : joinedSlots[idx];
+      const dx = exitTarget.x - p.x;
+      const dz = exitTarget.z - p.z;
+      const distMeters = Math.round(Math.hypot(dx, dz));
+      const fwd = -dx * Math.sin(p.yaw) - dz * Math.cos(p.yaw);
+      const right = dx * Math.cos(p.yaw) - dz * Math.sin(p.yaw);
+      const arrowAngleRad = Math.atan2(right, fwd);
+      const vp = this.lanMode !== 'none' ? viewports[0] : (viewports[idx] ?? viewports[0]);
+
       return {
         id: p.id,
         label: p.label,
         color: p.color,
-        deviceType: slot?.deviceType ?? 'gamepad',
-        deviceName: slot?.deviceName ?? 'Press Controller Button',
-        connected: slot ? slot.connected : false,
+        deviceType: p.isRemote ? 'keyboard_mouse' : (slot?.deviceType ?? this.inputManager.getActiveInputMode()),
+        deviceName: p.isRemote ? 'LAN Teammate' : (slot?.deviceName ?? 'Press Controller Button'),
+        connected: p.isRemote ? true : (slot ? slot.connected : false),
+        isRemote: p.isRemote,
         hp: Math.ceil(p.hp),
         maxHp: MAX_PLAYER_HP,
         downed: p.downed,
         escaped: p.escaped,
+        escapeRank: p.escapeRank,
+        escapeTime: p.escapeTime,
         aiming: p.aiming,
         flashlightOn: p.flashlightOn,
         flashlightCharge: Math.round(p.flashlightCharge),
@@ -1720,37 +2913,90 @@ export class JupiterGameEngine {
         slots: p.slots.map((s) => (s ? { ...s } : null)),
         activeSlot: p.activeSlot,
         activeItemType: p.slots[p.activeSlot]?.type ?? null,
+        hasEscapeKey: p.slots.some((s) => s?.type === 'escape_key'),
         prompt: p.prompt,
         toast: p.toast,
         damageFlash: p.damageFlash,
         hitmarker: p.hitmarker,
         sectorName: getSectorName(p.x, p.z),
         kills: p.kills,
+        exitArrowAngleRad: arrowAngleRad,
+        exitDistanceMeters: distMeters,
         viewport: {
-          leftPct: viewports[idx].leftPct,
-          topPct: viewports[idx].topPct,
-          widthPct: viewports[idx].widthPct,
-          heightPct: viewports[idx].heightPct,
+          leftPct: vp.leftPct,
+          topPct: vp.topPct,
+          widthPct: vp.widthPct,
+          heightPct: vp.heightPct,
         },
       };
     });
 
-    const exitPos = cellToWorld(27.5, 1.5);
+    const escKeyInfo = this.getEscapeKeyStatus();
+    const curDef = MISSION_SEQUENCE[this.currentMissionIdx] ?? null;
+    const prog = this.getCurrentMissionProgress();
+    const activePuzzle: ActivePuzzleSession | null =
+      this.activePuzzlePlayerId !== null && curDef
+        ? {
+            missionId: curDef.id,
+            playerId: this.activePuzzlePlayerId,
+            deviceType: this.getSlotDeviceType(this.lanMode !== 'none' ? 0 : this.activePuzzlePlayerId),
+            wireMatched: this.wireMatched
+              .map((ok, idx) => (ok ? idx : -1))
+              .filter((v) => v !== -1),
+            wireRightOrder: [...this.wireRightOrder],
+            commsBands: [...this.commsBands],
+            commsTargets: [...this.commsTargets],
+            exitValves: [...this.exitValves],
+          }
+        : null;
+
+    const perfMem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+    const memoryMb = perfMem ? Math.round(perfMem.usedJSHeapSize / 1048576) : null;
 
     this.onHudUpdate({
       phase: this.phase,
-      playerCount: this.playerCount,
+      playerCount: this.lanMode !== 'none' ? 1 : this.playerCount,
+      activeInputMode: this.inputManager.getActiveInputMode(),
+      isPortrait: window.innerHeight > window.innerWidth,
+      isLanMatch: this.lanMode !== 'none',
+      lanHostUsername: this.lanHostUsername,
       keysDefeated: this.keysDefeated,
       keysRequired: this.keysRequired,
+      activeKeysCount: this.keys.length,
       exitUnlocked: this.exitUnlocked,
       securityUnlocked: this.securityUnlocked,
       elapsedSeconds: this.elapsedSeconds,
       pointerLocked: this.inputManager.isPointerLocked(),
+      fps: this.measuredFps,
+      frameMs: this.measuredFrameMs,
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      memoryMb,
+      mission: {
+        currentIndex: this.currentMissionIdx,
+        totalMissions: MISSION_SEQUENCE.length,
+        completedCount: Math.min(MISSION_SEQUENCE.length, this.currentMissionIdx),
+        activeMissionId: curDef ? curDef.id : null,
+        title: curDef
+          ? curDef.title
+          : this.exitUnlocked
+            ? 'Reach the Airlock Extraction Pad'
+            : 'Find the Escape Key & Reach Exit',
+        location: curDef ? curDef.location : 'EMERGENCY ESCAPE',
+        progress: prog.done,
+        progressMax: prog.max,
+        escapePhase: this.escapePhase,
+        escapeKeyStatus: escKeyInfo.status,
+        escapeKeyHolderLabel: escKeyInfo.holderLabel,
+        bannerText: this.missionBannerText,
+      },
+      activePuzzle,
       joinedSlots,
       notifications: this.inputManager.getNotifications(),
       players: playerSnapshots,
+      escapeOrder: [...this.escapeOrder],
       radarInfo:
-        this.playerCount === 3
+        this.playerCount === 3 && this.lanMode === 'none'
           ? {
               playerPositions: this.players.map((pl) => ({
                 id: pl.id,
@@ -1765,7 +3011,7 @@ export class JupiterGameEngine {
                 z: k.z,
                 chasing: k.state !== 'roam',
               })),
-              exitPos,
+              exitPos: cellToWorld(EXIT_PAD_CENTER_CELL.col, EXIT_PAD_CENTER_CELL.row),
             }
           : undefined,
     });
@@ -1779,16 +3025,31 @@ export class JupiterGameEngine {
     this.lastTime = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
-    // Poll dynamic device join/disconnect + controller menu navigation
+    this.fpsAccumTime += rawDt;
+    this.fpsAccumFrames += 1;
+    if (this.fpsAccumTime >= 0.35) {
+      this.measuredFps = Math.round(this.fpsAccumFrames / this.fpsAccumTime);
+      this.measuredFrameMs = +((this.fpsAccumTime * 1000) / this.fpsAccumFrames).toFixed(1);
+      this.fpsAccumTime = 0;
+      this.fpsAccumFrames = 0;
+    }
+
     this.inputManager.pollGlobalDevices(dt, this.phase !== 'playing');
 
     if (this.phase === 'menu') {
       this.elapsedSeconds += dt;
-      const bridgeCenter = cellToWorld(4.5, 2.5);
+      const bridgeCenter = cellToWorld(19.5, 4.0);
       this.menuCamera.position.x = bridgeCenter.x + Math.sin(this.elapsedSeconds * 0.22) * 2.2;
       this.menuCamera.position.z = bridgeCenter.z + Math.cos(this.elapsedSeconds * 0.16) * 1.4;
       this.menuCamera.lookAt(bridgeCenter.x + 1, 1.5, bridgeCenter.z - 22);
-      this.world.update(dt, this.elapsedSeconds, false, false);
+      this.world.update(
+        dt,
+        this.elapsedSeconds,
+        false,
+        false,
+        false,
+        this.settings.effectsLevel
+      );
       for (const k of this.keys) {
         k.bobPhase += dt * 3;
         k.rig.coreGroup.position.y = 0.25 + Math.sin(k.bobPhase) * 0.08;
@@ -1796,11 +3057,57 @@ export class JupiterGameEngine {
       }
     } else if (this.phase === 'playing') {
       this.elapsedSeconds += dt;
-      this.world.update(dt, this.elapsedSeconds, this.exitUnlocked, this.securityUnlocked);
+      if (this.missionBannerTimer > 0) {
+        this.missionBannerTimer -= dt;
+        if (this.missionBannerTimer <= 0) {
+          this.missionBannerText = null;
+        }
+      }
+      this.world.update(
+        dt,
+        this.elapsedSeconds,
+        this.exitUnlocked,
+        this.securityUnlocked,
+        this.escapePhase,
+        this.settings.effectsLevel
+      );
       this.updatePlayers(dt);
       this.updateKeys(dt);
       this.updateParticles(dt);
       this.checkEndConditions();
+
+      if (this.lanMode !== 'none') {
+        this.netSyncTimer += dt;
+        if (this.netSyncTimer >= 0.05) {
+          this.netSyncTimer = 0;
+          if (this.lanMode === 'host') {
+            this.lanCallbacks.onHostMatchState?.(this.buildNetMatchState());
+          } else {
+            const localP = this.players[this.lanLocalSlotIndex];
+            if (localP) {
+              this.lanCallbacks.onClientPose?.({
+                slotIndex: localP.id,
+                username: localP.label,
+                x: +localP.x.toFixed(2),
+                y: +localP.y.toFixed(2),
+                z: +localP.z.toFixed(2),
+                yaw: +localP.yaw.toFixed(3),
+                pitch: +localP.pitch.toFixed(3),
+                hp: Math.ceil(localP.hp),
+                downed: localP.downed,
+                escaped: localP.escaped,
+                escapeRank: localP.escapeRank,
+                escapeTime: localP.escapeTime,
+                flashlightOn: localP.flashlightOn,
+                flashlightCharge: Math.round(localP.flashlightCharge),
+                weapon: localP.weapon,
+                activeItemType: localP.slots[localP.activeSlot]?.type ?? null,
+                kills: localP.kills,
+              });
+            }
+          }
+        }
+      }
 
       this.hudEmitTimer += dt;
       if (this.hudEmitTimer >= 0.05) {
@@ -1846,8 +3153,12 @@ export class JupiterGameEngine {
     this.inputManager.dispose();
     soundEngine.silenceAllKeyVoices();
     this.clearDynamicEntities();
+    this.world.dispose();
     this.textures.dispose();
-    this.sharedParticleMat.dispose();
+    for (const pt of this.particlePool) {
+      pt.mesh.geometry.dispose();
+      pt.mat.dispose();
+    }
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

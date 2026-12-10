@@ -4,7 +4,10 @@ export type PlayerCount = 1 | 2 | 3 | 4;
 
 export type WeaponId = 'pistol' | 'rifle' | 'smg';
 
-export type InputDeviceType = 'keyboard_mouse' | 'gamepad';
+export type InputDeviceType = 'keyboard_mouse' | 'gamepad' | 'touch';
+
+// Strictly 3 primary graphics presets: LOW, MEDIUM, HIGH
+export type GraphicsPresetId = 'low' | 'medium' | 'high';
 
 export type SupplyType =
   | 'shared_ammo'
@@ -12,16 +15,22 @@ export type SupplyType =
   | 'bandage'
   | 'medkit'
   | 'battery'
-  | 'flashlight';
+  | 'flashlight'
+  | 'escape_key';
 
-export type InventoryItemType = 'gun' | 'flashlight' | 'bandage' | 'medkit';
+export type InventoryItemType =
+  | 'gun'
+  | 'flashlight'
+  | 'bandage'
+  | 'medkit'
+  | 'escape_key';
 
 export interface InventorySlotItem {
   type: InventoryItemType;
   count: number;
 }
 
-export const INVENTORY_SLOT_COUNT = 4;
+export const INVENTORY_SLOT_COUNT = 3;
 export const MAX_ITEM_STACK = 64;
 
 export interface WeaponSpec {
@@ -153,9 +162,140 @@ export const SUPPLY_META: Record<SupplyType, SupplyMeta> = {
   flashlight: {
     type: 'flashlight',
     label: 'FLASHLIGHT',
-    shortLabel: 'FLASHLIGHT',
+    shortLabel: 'TORCH',
     description: 'High-beam tactical torch (1 slot)',
     color: '#fef08a',
+  },
+  escape_key: {
+    type: 'escape_key',
+    label: 'ESCAPE KEY',
+    shortLabel: 'ESC KEY',
+    description: 'Unique Airlock Override Key',
+    color: '#fbbf24',
+  },
+};
+
+export type MissionId = 'electrical' | 'comms' | 'exit_repair';
+
+export interface MissionDefinition {
+  id: MissionId;
+  index: number;
+  title: string;
+  shortTitle: string;
+  location: string;
+  description: string;
+}
+
+export const MISSION_SEQUENCE: MissionDefinition[] = [
+  {
+    id: 'electrical',
+    index: 0,
+    title: 'Fix the Electrical Panel',
+    shortTitle: 'ELECTRICAL PANEL',
+    location: 'REACTOR CORE',
+    description: 'Connect all 4 matching power conduits inside the damaged Reactor breaker box.',
+  },
+  {
+    id: 'comms',
+    index: 1,
+    title: 'Restore Communications',
+    shortTitle: 'RESTORE COMMS',
+    location: 'CENTRAL OPERATIONS',
+    description: 'Align all 3 shipboard transceiver frequencies on the Central Operations array.',
+  },
+  {
+    id: 'exit_repair',
+    index: 2,
+    title: 'Repair the Emergency Exit',
+    shortTitle: 'REPAIR EXIT LOCK',
+    location: 'EMERGENCY ESCAPE',
+    description: 'Engage the 4 hydraulic airlock latches beside the Emergency Escape Blast Door.',
+  },
+];
+
+export interface ActivePuzzleSession {
+  missionId: MissionId;
+  playerId: number;
+  deviceType: InputDeviceType;
+  wireMatched: number[]; // indices 0..3 already connected
+  wireRightOrder: number[]; // shuffled target colors 0..3
+  commsBands: number[]; // 3 frequency sliders 0..100
+  commsTargets: number[]; // 3 target bands 15..85
+  exitValves: boolean[]; // 4 latches
+}
+
+export interface MissionHudState {
+  currentIndex: number; // 0..2, or 3 when all missions done
+  totalMissions: number;
+  completedCount: number;
+  activeMissionId: MissionId | null;
+  title: string;
+  location: string;
+  progress: number;
+  progressMax: number;
+  escapePhase: boolean;
+  escapeKeyStatus: 'unfound' | 'dropped' | 'carried';
+  escapeKeyHolderLabel: string | null;
+  bannerText: string | null;
+}
+
+export interface GraphicsPresetConfig {
+  id: GraphicsPresetId;
+  label: string;
+  description: string;
+  resolutionScale: number; // 0.65..1.0
+  shadows: boolean;
+  shadowSize: 256 | 512 | 1024;
+  textureScale: number; // 0.5 | 1.0
+  effectsLevel: 0 | 1 | 2; // 0 low, 1 med, 2 high
+  renderDistance: number;
+  maxLightsPerViewport: number;
+  maxDpr: number;
+  lodScale: number;
+}
+
+export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = {
+  low: {
+    id: 'low',
+    label: 'LOW',
+    description: 'Fastest FPS for phones, laptops & integrated graphics',
+    resolutionScale: 0.7,
+    shadows: false,
+    shadowSize: 256,
+    textureScale: 0.5,
+    effectsLevel: 0,
+    renderDistance: 46,
+    maxLightsPerViewport: 3,
+    maxDpr: 1.25,
+    lodScale: 0.72,
+  },
+  medium: {
+    id: 'medium',
+    label: 'MEDIUM',
+    description: 'Balanced horror lighting, dynamic shadows & crisp detail',
+    resolutionScale: 0.9,
+    shadows: true,
+    shadowSize: 512,
+    textureScale: 1.0,
+    effectsLevel: 1,
+    renderDistance: 72,
+    maxLightsPerViewport: 5,
+    maxDpr: 1.75,
+    lodScale: 1.0,
+  },
+  high: {
+    id: 'high',
+    label: 'HIGH',
+    description: 'Maximum atmosphere, sharp shadows & atmospheric steam',
+    resolutionScale: 1.0,
+    shadows: true,
+    shadowSize: 1024,
+    textureScale: 1.0,
+    effectsLevel: 2,
+    renderDistance: 96,
+    maxLightsPerViewport: 7,
+    maxDpr: 2.0,
+    lodScale: 1.25,
   },
 };
 
@@ -172,6 +312,7 @@ export interface KeyboardKeybinds {
   cycleSlot: string;
   useItem: string;
   swapSlot: string;
+  dropItem: string;
 }
 
 export const DEFAULT_KB_KEYBINDS: KeyboardKeybinds = {
@@ -187,6 +328,7 @@ export const DEFAULT_KB_KEYBINDS: KeyboardKeybinds = {
   cycleSlot: 'KeyQ',
   useItem: 'KeyC',
   swapSlot: 'KeyG',
+  dropItem: 'KeyX',
 };
 
 export interface AdaptiveControlHint {
@@ -202,6 +344,7 @@ export interface AdaptiveControlHint {
   slot: string;
   useItem: string;
   swapSlot: string;
+  dropItem: string;
   pause: string;
 }
 
@@ -209,6 +352,24 @@ export function getControlHintsForDevice(
   deviceType: InputDeviceType,
   kbBinds: KeyboardKeybinds = DEFAULT_KB_KEYBINDS
 ): AdaptiveControlHint {
+  if (deviceType === 'touch') {
+    return {
+      move: 'Left Stick',
+      look: 'Swipe Right',
+      shoot: 'Shoot',
+      aim: 'Aim',
+      interact: 'Hand',
+      reload: 'Reload',
+      flashlight: 'Torch',
+      jump: 'Jump',
+      weapon: 'Wpn',
+      slot: 'Tap Slot',
+      useItem: 'Use',
+      swapSlot: 'Swap',
+      dropItem: 'Drop',
+      pause: 'Pause',
+    };
+  }
   if (deviceType === 'gamepad') {
     return {
       move: 'Left Stick',
@@ -223,6 +384,7 @@ export function getControlHintsForDevice(
       slot: 'LB / RB',
       useItem: 'D-Up',
       swapSlot: 'Back',
+      dropItem: 'R3',
       pause: 'Start',
     };
   }
@@ -238,9 +400,10 @@ export function getControlHintsForDevice(
     flashlight: fmt(kbBinds.flashlight),
     jump: fmt(kbBinds.jump),
     weapon: fmt(kbBinds.cycleWeapon),
-    slot: `1-4 / ${fmt(kbBinds.cycleSlot)}`,
+    slot: `1-3 / ${fmt(kbBinds.cycleSlot)}`,
     useItem: fmt(kbBinds.useItem),
     swapSlot: fmt(kbBinds.swapSlot),
+    dropItem: fmt(kbBinds.dropItem),
     pause: 'ESC',
   };
 }
@@ -250,30 +413,132 @@ export interface GameSettings {
   ambienceVolume: number;
   mouseSensitivity: number;
   controllerSensitivity: number;
+  touchSensitivity: number;
   controllerDeadzone: number;
   fov: number;
   brightness: number;
   invertY: boolean;
+  graphicsPreset: GraphicsPresetId;
+  resolutionScale: number;
+  shadowsEnabled: boolean;
+  effectsLevel: 0 | 1 | 2;
+  renderDistance: number;
+  showFps: boolean;
+  localNetworkEnabled: boolean;
+  username: string;
   keybinds: KeyboardKeybinds;
 }
 
-export const DEFAULT_SETTINGS: GameSettings = {
-  masterVolume: 0.72,
-  ambienceVolume: 0.68,
-  mouseSensitivity: 1.0,
-  controllerSensitivity: 1.25,
-  controllerDeadzone: 0.16,
-  fov: 76,
-  brightness: 0.95,
-  invertY: false,
-  keybinds: { ...DEFAULT_KB_KEYBINDS },
-};
+export function isTouchPrimaryDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+  const hasTouch = (navigator.maxTouchPoints ?? 0) > 0 || coarse;
+  const smallViewport = Math.min(window.innerWidth, window.innerHeight) <= 900;
+  const uaMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  return uaMobile || (hasTouch && smallViewport);
+}
+
+export function detectDefaultPreset(): GraphicsPresetId {
+  if (typeof window === 'undefined') return 'medium';
+  if (isTouchPrimaryDevice()) return 'low';
+  const cores = navigator.hardwareConcurrency ?? 8;
+  if (cores <= 4) return 'low';
+  return 'medium';
+}
+
+const SETTINGS_STORAGE_KEY = 'jupiter2011_settings_v3';
+
+export function normalizePresetId(raw: unknown): GraphicsPresetId {
+  if (raw === 'low' || raw === 'medium' || raw === 'high') return raw;
+  if (raw === 'mobile' || raw === 'very_low') return 'low';
+  if (raw === 'ultra') return 'high';
+  return detectDefaultPreset();
+}
+
+export function createInitialSettings(): GameSettings {
+  const preset = detectDefaultPreset();
+  const cfg = GRAPHICS_PRESETS[preset];
+  const base: GameSettings = {
+    masterVolume: 0.72,
+    ambienceVolume: 0.68,
+    mouseSensitivity: 1.0,
+    controllerSensitivity: 1.25,
+    touchSensitivity: 1.15,
+    controllerDeadzone: 0.16,
+    fov: 76,
+    brightness: 1.0,
+    invertY: false,
+    graphicsPreset: preset,
+    resolutionScale: cfg.resolutionScale,
+    shadowsEnabled: cfg.shadows,
+    effectsLevel: cfg.effectsLevel,
+    renderDistance: cfg.renderDistance,
+    showFps: false,
+    localNetworkEnabled: false,
+    username: `CREW-${Math.floor(100 + Math.random() * 899)}`,
+    keybinds: { ...DEFAULT_KB_KEYBINDS },
+  };
+  return base;
+}
+
+export function loadPersistedSettings(): GameSettings {
+  const defaults = createInitialSettings();
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    const preset = normalizePresetId(parsed.graphicsPreset);
+    const presetCfg = GRAPHICS_PRESETS[preset];
+    return {
+      ...defaults,
+      ...parsed,
+      graphicsPreset: preset,
+      resolutionScale:
+        typeof parsed.resolutionScale === 'number'
+          ? Math.max(0.55, Math.min(1, parsed.resolutionScale))
+          : presetCfg.resolutionScale,
+      shadowsEnabled:
+        typeof parsed.shadowsEnabled === 'boolean' ? parsed.shadowsEnabled : presetCfg.shadows,
+      effectsLevel:
+        parsed.effectsLevel === 0 || parsed.effectsLevel === 1 || parsed.effectsLevel === 2
+          ? parsed.effectsLevel
+          : presetCfg.effectsLevel,
+      renderDistance:
+        typeof parsed.renderDistance === 'number'
+          ? Math.max(36, Math.min(115, parsed.renderDistance))
+          : presetCfg.renderDistance,
+      username:
+        typeof parsed.username === 'string' && parsed.username.trim().length > 0
+          ? parsed.username.trim().slice(0, 18)
+          : defaults.username,
+      localNetworkEnabled: Boolean(parsed.localNetworkEnabled),
+      keybinds: {
+        ...DEFAULT_KB_KEYBINDS,
+        ...(parsed.keybinds ?? {}),
+      },
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function savePersistedSettings(settings: GameSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export const DEFAULT_SETTINGS: GameSettings = loadPersistedSettings();
 
 export interface JoinedDeviceSlot {
   slotIndex: number; // 0..3
   playerLabel: string; // P1..P4
   color: string;
-  deviceId: string; // 'keyboard_mouse' | 'gp:<index>:<id>'
+  deviceId: string; // 'keyboard_mouse' | 'touch' | 'gp:<index>:<id>'
   deviceType: InputDeviceType;
   deviceName: string;
   connected: boolean;
@@ -286,10 +551,13 @@ export interface PlayerHudSnapshot {
   deviceType: InputDeviceType;
   deviceName: string;
   connected: boolean;
+  isRemote?: boolean;
   hp: number;
   maxHp: number;
   downed: boolean;
   escaped: boolean;
+  escapeRank: number | null; // 1..4 if escaped, else null
+  escapeTime: number | null;
   aiming: boolean;
   flashlightOn: boolean;
   flashlightCharge: number;
@@ -299,14 +567,17 @@ export interface PlayerHudSnapshot {
   reloading: boolean;
   reloadProgress: number;
   slots: (InventorySlotItem | null)[];
-  activeSlot: number; // 0..3
+  activeSlot: number; // 0..2
   activeItemType: InventoryItemType | null;
+  hasEscapeKey: boolean;
   prompt: string | null;
   toast: string | null;
   damageFlash: number;
   hitmarker: number;
   sectorName: string;
   kills: number;
+  exitArrowAngleRad: number; // relative to player's look yaw (0 = dead ahead)
+  exitDistanceMeters: number;
   viewport: {
     leftPct: number;
     topPct: number;
@@ -318,21 +589,34 @@ export interface PlayerHudSnapshot {
 export interface DeviceNotification {
   id: number;
   message: string;
-  tone: 'join' | 'warn' | 'info';
+  tone: 'join' | 'warn' | 'info' | 'mission';
 }
 
 export interface GameHudSnapshot {
   phase: GamePhase;
   playerCount: PlayerCount;
+  activeInputMode: InputDeviceType;
+  isPortrait: boolean;
+  isLanMatch?: boolean;
+  lanHostUsername?: string | null;
   keysDefeated: number;
   keysRequired: number;
+  activeKeysCount: number;
   exitUnlocked: boolean;
   securityUnlocked: boolean;
   elapsedSeconds: number;
   pointerLocked: boolean;
+  fps: number;
+  frameMs: number;
+  drawCalls?: number;
+  triangles?: number;
+  memoryMb?: number | null;
+  mission: MissionHudState;
+  activePuzzle: ActivePuzzleSession | null;
   joinedSlots: JoinedDeviceSlot[];
   notifications: DeviceNotification[];
   players: PlayerHudSnapshot[];
+  escapeOrder: number[];
   radarInfo?: {
     playerPositions: { id: number; x: number; z: number; yaw: number; downed: boolean; color: string }[];
     keyPositions: { x: number; z: number; chasing: boolean }[];
@@ -348,3 +632,117 @@ export type MenuNavEvent =
   | 'confirm'
   | 'back'
   | 'pause';
+
+// =========================================================================
+// LOCAL NETWORK MULTIPLAYER (LAN / Wi-Fi WebSocket) PROTOCOL TYPES
+// =========================================================================
+
+export type LanRoomStatus = 'waiting' | 'playing';
+
+export interface LanPlayerInfo {
+  id: string;
+  username: string;
+  slotIndex: number;
+  ready: boolean;
+  connected: boolean;
+  roomId: string | null;
+}
+
+export interface LanRoomInfo {
+  id: string;
+  name: string;
+  hostId: string;
+  hostUsername: string;
+  status: LanRoomStatus;
+  maxPlayers: number;
+  players: LanPlayerInfo[];
+  createdAt: number;
+}
+
+export interface LanInviteNotice {
+  fromUsername: string;
+  roomId: string;
+  roomName: string;
+  timestamp: number;
+}
+
+export interface LanLobbyState {
+  connected: boolean;
+  reconnecting: boolean;
+  clientId: string | null;
+  username: string;
+  lanUrls: string[];
+  playersOnline: LanPlayerInfo[];
+  rooms: LanRoomInfo[];
+  currentRoom: LanRoomInfo | null;
+  pendingInvite: LanInviteNotice | null;
+  error: string | null;
+}
+
+export interface NetPlayerPose {
+  slotIndex: number;
+  username: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  hp: number;
+  downed: boolean;
+  escaped: boolean;
+  escapeRank: number | null;
+  escapeTime: number | null;
+  flashlightOn: boolean;
+  flashlightCharge: number;
+  weapon: WeaponId;
+  activeItemType: InventoryItemType | null;
+  activeSlot?: number;
+  slots?: (InventorySlotItem | null)[];
+  reserveAmmo?: number;
+  kills: number;
+}
+
+export interface NetKeyPose {
+  id: number;
+  x: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  state: 'roam' | 'chase' | 'windup';
+}
+
+export interface NetMatchState {
+  roomId: string;
+  phase: GamePhase;
+  elapsedSeconds: number;
+  keysDefeated: number;
+  keysRequired: number;
+  securityUnlocked: boolean;
+  exitUnlocked: boolean;
+  currentMissionIdx: number;
+  escapePhase: boolean;
+  escapeKeyClaimedWorld: boolean;
+  escapeOrder: number[];
+  wireMatched: boolean[];
+  commsBands: number[];
+  commsTargets: number[];
+  exitValves: boolean[];
+  openedDrawerIds: string[];
+  takenDrawerIds: string[];
+  collectedSupplyIds: string[];
+  droppedSupplies: { id: string; type: SupplyType; x: number; z: number }[];
+  players: NetPlayerPose[];
+  keys: NetKeyPose[];
+}
+
+export type LanGameAction =
+  | { type: 'fire'; slotIndex: number; yaw: number; pitch: number; weapon: WeaponId }
+  | { type: 'interact'; slotIndex: number }
+  | { type: 'drop'; slotIndex: number }
+  | { type: 'use_item'; slotIndex: number }
+  | { type: 'select_slot'; slotIndex: number; itemSlot: number }
+  | { type: 'swap_slot'; slotIndex: number; targetSlot: number }
+  | { type: 'puzzle_wire'; slotIndex: number; leftIdx: number; rightIdx: number }
+  | { type: 'puzzle_comms'; slotIndex: number; bandIdx: number; val: number }
+  | { type: 'puzzle_valve'; slotIndex: number; valveIdx: number };
+

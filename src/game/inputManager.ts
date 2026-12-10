@@ -5,6 +5,7 @@ import {
   InputDeviceType,
   JoinedDeviceSlot,
   MenuNavEvent,
+  isTouchPrimaryDevice,
 } from './types';
 
 export const PLAYER_SLOT_COLORS = ['#38bdf8', '#f59e0b', '#34d399', '#f472b6'];
@@ -22,12 +23,24 @@ export interface PlayerInputFrame {
   flashlightJust: boolean;
   jumpJust: boolean;
   cycleWeaponJust: boolean;
-  directSlotIndex: number | null; // 0, 1, 2, 3
+  directSlotIndex: number | null; // 0, 1, 2
   swapSlotJust: boolean; // swap active item with next slot
-  swapTargetSlot: number | null; // Shift+1..4 moves/swaps active item to target slot
+  swapTargetSlot: number | null; // Shift+1..3 moves/swaps active item to target slot
   cycleSlotJust: number; // -1, 0, +1
   useItemJust: boolean;
+  dropItemJust: boolean;
 }
+
+export type TouchActionButton =
+  | 'fire'
+  | 'aim'
+  | 'interact'
+  | 'reload'
+  | 'flashlight'
+  | 'jump'
+  | 'cycleWeapon'
+  | 'swapSlot'
+  | 'dropItem';
 
 interface InternalSlot {
   slotIndex: number;
@@ -54,10 +67,36 @@ export class DynamicInputManager {
   private mouseDeltaX = 0;
   private mouseDeltaY = 0;
 
-  private prevMenuPadState = new Map<number, { up: boolean; down: boolean; left: boolean; right: boolean; a: boolean; b: boolean; start: boolean; repeatTimer: number }>();
+  // Multi-touch state for mobile portrait / touch screens
+  private activeInputMode: InputDeviceType = isTouchPrimaryDevice() ? 'touch' : 'keyboard_mouse';
+  private lastTouchTimestamp = 0;
+  private touchMoveForward = 0;
+  private touchMoveRight = 0;
+  private touchLookDeltaX = 0;
+  private touchLookDeltaY = 0;
+  private touchHeld = new Set<TouchActionButton>();
+  private touchJust = new Set<TouchActionButton>();
+  private touchDirectSlot: number | null = null;
+
+  private prevMenuPadState = new Map<
+    number,
+    {
+      up: boolean;
+      down: boolean;
+      left: boolean;
+      right: boolean;
+      a: boolean;
+      b: boolean;
+      start: boolean;
+      repeatTimer: number;
+    }
+  >();
   private menuListeners = new Set<(ev: MenuNavEvent) => void>();
   private changeListeners = new Set<() => void>();
-  private settings: GameSettings = { ...DEFAULT_SETTINGS, keybinds: { ...DEFAULT_SETTINGS.keybinds } };
+  private settings: GameSettings = {
+    ...DEFAULT_SETTINGS,
+    keybinds: { ...DEFAULT_SETTINGS.keybinds },
+  };
   private canvasEl: HTMLElement | null = null;
   private pointerLocked = false;
   private allowJoining = true;
@@ -67,17 +106,18 @@ export class DynamicInputManager {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
+    window.addEventListener('touchstart', this.onGlobalTouchStart, { passive: true });
     window.addEventListener('gamepadconnected', this.onGamepadConnected);
     window.addEventListener('gamepaddisconnected', this.onGamepadDisconnected);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('mousemove', this.onMouseMove);
+    window.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
     window.addEventListener('wheel', this.onWheel, { passive: true });
   }
 
   public attachCanvas(canvas: HTMLElement): void {
     this.canvasEl = canvas;
-    canvas.addEventListener('mousedown', this.onMouseDown);
     canvas.addEventListener('contextmenu', this.onContextMenu);
   }
 
@@ -93,13 +133,17 @@ export class DynamicInputManager {
     return this.pointerLocked;
   }
 
+  public getActiveInputMode(): InputDeviceType {
+    return this.activeInputMode;
+  }
+
   public requestPointerLock(): void {
-    if (!this.canvasEl) return;
+    if (!this.canvasEl || this.activeInputMode === 'touch') return;
     if (!this.slots.some((s) => s.deviceType === 'keyboard_mouse')) return;
     try {
       this.canvasEl.requestPointerLock();
     } catch {
-      // Ignore in automated browsers
+      // Ignore in automated browsers or mobile
     }
   }
 
@@ -145,13 +189,6 @@ export class DynamicInputManager {
     }, 4000);
   }
 
-  public clearExpiredNotifications(): void {
-    // Keep only recent notifications (capped at 3)
-    if (this.notifications.length > 3) {
-      this.notifications = this.notifications.slice(-3);
-    }
-  }
-
   public getNotifications(): DeviceNotification[] {
     return [...this.notifications];
   }
@@ -172,17 +209,103 @@ export class DynamicInputManager {
     return this.slots.length;
   }
 
-  public ensureAtLeastOneKeyboardPlayer(): void {
+  public ensureAtLeastOnePrimaryPlayer(): void {
     if (this.slots.length === 0) {
-      this.registerDevice('keyboard_mouse', 'keyboard_mouse', 'Keyboard & Mouse', null, null);
+      if (this.activeInputMode === 'touch') {
+        this.registerPrimaryTouchOrKb('touch');
+      } else {
+        this.registerPrimaryTouchOrKb('keyboard_mouse');
+      }
     }
+  }
+
+  private activateInputMode(mode: InputDeviceType): void {
+    if (this.activeInputMode !== mode) {
+      this.activeInputMode = mode;
+      if (mode === 'touch') {
+        this.releasePointerLock();
+      }
+      this.emitChange();
+    }
+  }
+
+  private registerPrimaryTouchOrKb(mode: 'touch' | 'keyboard_mouse'): InternalSlot | null {
+    const devName = mode === 'touch' ? 'Touchscreen' : 'Keyboard & Mouse';
+    const existingPrimary = this.slots.find(
+      (s) => s.deviceType === 'keyboard_mouse' || s.deviceType === 'touch'
+    );
+    if (existingPrimary) {
+      if (existingPrimary.deviceType !== mode) {
+        existingPrimary.deviceType = mode;
+        existingPrimary.deviceId = mode;
+        existingPrimary.deviceName = devName;
+        this.emitChange();
+      }
+      return existingPrimary;
+    }
+    return this.registerDevice(mode, mode, devName, null, null);
+  }
+
+  public setTouchMoveVector(right: number, forward: number): void {
+    if (Math.abs(right) > 0.01 || Math.abs(forward) > 0.01) {
+      this.lastTouchTimestamp = performance.now();
+      this.activateInputMode('touch');
+      this.registerPrimaryTouchOrKb('touch');
+    }
+    this.touchMoveRight = Math.max(-1, Math.min(1, right));
+    this.touchMoveForward = Math.max(-1, Math.min(1, forward));
+  }
+
+  public addTouchLookDelta(dx: number, dy: number): void {
+    this.lastTouchTimestamp = performance.now();
+    this.activateInputMode('touch');
+    this.registerPrimaryTouchOrKb('touch');
+    this.touchLookDeltaX += dx;
+    this.touchLookDeltaY += dy;
+  }
+
+  public setTouchButtonState(btn: TouchActionButton, pressed: boolean): void {
+    if (pressed) {
+      this.lastTouchTimestamp = performance.now();
+      this.activateInputMode('touch');
+      this.registerPrimaryTouchOrKb('touch');
+      if (!this.touchHeld.has(btn)) {
+        this.touchJust.add(btn);
+      }
+      this.touchHeld.add(btn);
+    } else {
+      this.touchHeld.delete(btn);
+    }
+  }
+
+  public triggerTouchButtonTap(btn: TouchActionButton): void {
+    this.lastTouchTimestamp = performance.now();
+    this.activateInputMode('touch');
+    this.registerPrimaryTouchOrKb('touch');
+    this.touchJust.add(btn);
+  }
+
+  public selectTouchSlot(slotIndex: number): void {
+    this.lastTouchTimestamp = performance.now();
+    this.activateInputMode('touch');
+    this.registerPrimaryTouchOrKb('touch');
+    this.touchDirectSlot = slotIndex;
+  }
+
+  public clearTouchInputs(): void {
+    this.touchMoveForward = 0;
+    this.touchMoveRight = 0;
+    this.touchLookDeltaX = 0;
+    this.touchLookDeltaY = 0;
+    this.touchHeld.clear();
+    this.touchJust.clear();
+    this.touchDirectSlot = null;
   }
 
   public removeSlot(slotIndex: number): void {
     const target = this.slots.find((s) => s.slotIndex === slotIndex);
     if (!target) return;
     this.slots = this.slots.filter((s) => s.slotIndex !== slotIndex);
-    // Re-index remaining slots 0..N-1 cleanly
     this.slots.forEach((s, idx) => {
       s.slotIndex = idx;
     });
@@ -202,7 +325,6 @@ export class DynamicInputManager {
     gamepadIndex: number | null,
     gamepadSignature: string | null
   ): InternalSlot | null {
-    // Prevent duplicate device assignment
     const existing = this.slots.find(
       (s) =>
         s.deviceId === deviceId ||
@@ -244,18 +366,42 @@ export class DynamicInputManager {
     return slot;
   }
 
+  private onGlobalTouchStart = (): void => {
+    if (this.disposed) return;
+    this.lastTouchTimestamp = performance.now();
+    this.activateInputMode('touch');
+    this.registerPrimaryTouchOrKb('touch');
+  };
+
+  private isTypingInField(): boolean {
+    const el = document.activeElement;
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || (el as HTMLElement).isContentEditable;
+  }
+
   private onKeyDown = (e: KeyboardEvent): void => {
     if (this.disposed) return;
+    if (this.isTypingInField()) return;
+    this.activateInputMode('keyboard_mouse');
 
-    // Ignore browser modifier-only keys for joining
-    const ignoreJoin = ['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'Tab'].includes(e.code);
+    const ignoreJoin = [
+      'ShiftLeft',
+      'ShiftRight',
+      'ControlLeft',
+      'ControlRight',
+      'AltLeft',
+      'AltRight',
+      'MetaLeft',
+      'MetaRight',
+      'Tab',
+    ].includes(e.code);
     if (!ignoreJoin) {
-      this.registerDevice('keyboard_mouse', 'keyboard_mouse', 'Keyboard & Mouse', null, null);
+      this.registerPrimaryTouchOrKb('keyboard_mouse');
     }
 
     if (!this.heldKeys.has(e.code)) {
       this.justPressedKeys.add(e.code);
-      // Menu navigation keys
       if (e.code === 'ArrowUp') this.emitMenu('up');
       else if (e.code === 'ArrowDown') this.emitMenu('down');
       else if (e.code === 'ArrowLeft') this.emitMenu('left');
@@ -279,10 +425,15 @@ export class DynamicInputManager {
     this.mouseRightHeld = false;
     this.mouseDeltaX = 0;
     this.mouseDeltaY = 0;
+    this.clearTouchInputs();
   };
 
   private onMouseDown = (e: MouseEvent): void => {
-    this.registerDevice('keyboard_mouse', 'keyboard_mouse', 'Keyboard & Mouse', null, null);
+    // Ignore browser-synthesized mouse events shortly after real touch input
+    if (performance.now() - this.lastTouchTimestamp < 600) return;
+
+    this.activateInputMode('keyboard_mouse');
+    this.registerPrimaryTouchOrKb('keyboard_mouse');
     if (e.button === 0) {
       if (!this.mouseLeftHeld) this.mouseLeftJust = true;
       this.mouseLeftHeld = true;
@@ -327,7 +478,10 @@ export class DynamicInputManager {
     const pad = e.gamepad;
     const sig = `${pad.id}#${pad.index}`;
     const existingDisconnected = this.slots.find(
-      (s) => s.deviceType === 'gamepad' && !s.connected && (s.gamepadSignature === sig || s.gamepadIndex === pad.index)
+      (s) =>
+        s.deviceType === 'gamepad' &&
+        !s.connected &&
+        (s.gamepadSignature === sig || s.gamepadIndex === pad.index)
     );
     if (existingDisconnected) {
       existingDisconnected.connected = true;
@@ -358,23 +512,15 @@ export class DynamicInputManager {
     }
   };
 
-  /**
-   * Called once per frame by the game engine (both in menu and during gameplay)
-   * to detect dynamic gamepad joins, disconnections, and controller menu navigation.
-   */
   public pollGlobalDevices(dt: number, inMenuOrPaused: boolean): void {
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
 
-    // Reconcile disconnects if browser didn't fire event
     for (const s of this.slots) {
       if (s.deviceType === 'gamepad' && s.gamepadIndex !== null) {
         const gp = pads[s.gamepadIndex];
         if ((!gp || !gp.connected) && s.connected) {
           s.connected = false;
-          this.pushNotification(
-            `P${s.slotIndex + 1} CONTROLLER DISCONNECTED`,
-            'warn'
-          );
+          this.pushNotification(`P${s.slotIndex + 1} CONTROLLER DISCONNECTED`, 'warn');
           this.emitChange();
         } else if (gp && gp.connected && !s.connected) {
           s.connected = true;
@@ -391,6 +537,14 @@ export class DynamicInputManager {
       const devId = `gp:${pad.index}:${pad.id}`;
       const sig = `${pad.id}#${pad.index}`;
       const anyButtonPressed = pad.buttons.some((b) => b.pressed || b.value > 0.5);
+      const anyStickMoved = pad.axes.some((a) => Math.abs(a) > 0.45);
+
+      if (anyButtonPressed || anyStickMoved) {
+        // Hide mobile touch controls whenever a physical controller is actively used
+        if (this.activeInputMode === 'touch') {
+          this.activateInputMode('gamepad');
+        }
+      }
 
       if (anyButtonPressed) {
         const already = this.slots.find((s) => s.gamepadIndex === pad.index && s.connected);
@@ -399,7 +553,6 @@ export class DynamicInputManager {
         }
       }
 
-      // Controller menu & pause navigation
       const prev = this.prevMenuPadState.get(pad.index) ?? {
         up: false,
         down: false,
@@ -489,10 +642,36 @@ export class DynamicInputManager {
       swapTargetSlot: null,
       cycleSlotJust: 0,
       useItemJust: false,
+      dropItemJust: false,
     };
 
     const slot = this.slots.find((s) => s.slotIndex === slotIndex);
     if (!slot || !slot.connected) return empty;
+
+    if (slot.deviceType === 'touch') {
+      const ySign = this.settings.invertY ? 1 : -1;
+      const touchSens = 0.0052 * this.settings.touchSensitivity;
+      return {
+        moveForward: this.touchMoveForward,
+        moveRight: this.touchMoveRight,
+        lookYawDelta: -this.touchLookDeltaX * touchSens,
+        lookPitchDelta: this.touchLookDeltaY * touchSens * ySign,
+        fireHeld: this.touchHeld.has('fire'),
+        fireJust: this.touchJust.has('fire'),
+        aimHeld: this.touchHeld.has('aim'),
+        interactJust: this.touchJust.has('interact'),
+        reloadJust: this.touchJust.has('reload'),
+        flashlightJust: this.touchJust.has('flashlight'),
+        jumpJust: this.touchJust.has('jump'),
+        cycleWeaponJust: this.touchJust.has('cycleWeapon'),
+        directSlotIndex: this.touchDirectSlot,
+        swapSlotJust: this.touchJust.has('swapSlot'),
+        swapTargetSlot: null,
+        cycleSlotJust: 0,
+        useItemJust: false,
+        dropItemJust: this.touchJust.has('dropItem'),
+      };
+    }
 
     if (slot.deviceType === 'keyboard_mouse') {
       const kb = this.settings.keybinds;
@@ -508,7 +687,6 @@ export class DynamicInputManager {
       let lookYaw = -this.mouseDeltaX * sens;
       let lookPitch = this.mouseDeltaY * sens * ySign;
 
-      // Fallback arrow turning if pointer lock is not active
       if (!this.pointerLocked) {
         const fallbackSpeed = 2.2;
         if (this.heldKeys.has('ArrowLeft')) lookYaw += fallbackSpeed * dt;
@@ -523,7 +701,6 @@ export class DynamicInputManager {
       if (this.justPressedKeys.has('Digit1')) pressedDigit = 0;
       else if (this.justPressedKeys.has('Digit2')) pressedDigit = 1;
       else if (this.justPressedKeys.has('Digit3')) pressedDigit = 2;
-      else if (this.justPressedKeys.has('Digit4')) pressedDigit = 3;
 
       const directSlotIndex = !shiftHeld ? pressedDigit : null;
       const swapTargetSlot = shiftHeld ? pressedDigit : null;
@@ -548,6 +725,7 @@ export class DynamicInputManager {
         swapTargetSlot,
         cycleSlotJust,
         useItemJust: this.justPressedKeys.has(kb.useItem),
+        dropItemJust: this.justPressedKeys.has(kb.dropItem),
       };
     }
 
@@ -564,13 +742,13 @@ export class DynamicInputManager {
     };
 
     const prev = slot.prevButtons;
-    const isPressed = (idx: number) => Boolean(pad.buttons[idx]?.pressed || (pad.buttons[idx]?.value ?? 0) > 0.45);
+    const isPressed = (idx: number) =>
+      Boolean(pad.buttons[idx]?.pressed || (pad.buttons[idx]?.value ?? 0) > 0.45);
     const just = (idx: number) => isPressed(idx) && !prev[idx];
 
     const moveRight = applyDz(pad.axes[0] || 0) || 0;
     const moveForward = -applyDz(pad.axes[1] || 0) || 0;
 
-    // Right Stick strictly rotates camera (never moves player)
     const rsX = applyDz(pad.axes[2] || 0);
     const rsY = applyDz(pad.axes[3] || 0);
     const lookSpeed = 2.6 * this.settings.controllerSensitivity;
@@ -581,19 +759,20 @@ export class DynamicInputManager {
       moveRight,
       lookYawDelta: -rsX * lookSpeed * dt || 0,
       lookPitchDelta: rsY * lookSpeed * 0.78 * ySign * dt || 0,
-      fireHeld: isPressed(7), // Right Trigger
+      fireHeld: isPressed(7),
       fireJust: just(7),
-      aimHeld: isPressed(6), // Left Trigger
+      aimHeld: isPressed(6),
       interactJust: just(0), // A / Cross
       jumpJust: just(1), // B / Circle
       reloadJust: just(2), // X / Square
       cycleWeaponJust: just(3), // Y / Triangle
       directSlotIndex: null,
-      swapSlotJust: just(8), // Back / Select swaps item slot
+      swapSlotJust: just(8), // Back / Select
       swapTargetSlot: null,
-      cycleSlotJust: (just(5) || just(15) ? 1 : 0) - (just(4) || just(14) ? 1 : 0), // LB/RB or D-Left/D-Right
+      cycleSlotJust: (just(5) || just(15) ? 1 : 0) - (just(4) || just(14) ? 1 : 0),
       useItemJust: just(12), // D-Pad Up
       flashlightJust: just(13), // D-Pad Down
+      dropItemJust: just(11), // R3 stick press
     };
 
     slot.prevButtons = pad.buttons.map((_, idx) => isPressed(idx));
@@ -606,6 +785,10 @@ export class DynamicInputManager {
     this.mouseDeltaX = 0;
     this.mouseDeltaY = 0;
     this.mouseWheelDir = 0;
+    this.touchLookDeltaX = 0;
+    this.touchLookDeltaY = 0;
+    this.touchJust.clear();
+    this.touchDirectSlot = null;
   }
 
   public dispose(): void {
@@ -613,14 +796,15 @@ export class DynamicInputManager {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
+    window.removeEventListener('touchstart', this.onGlobalTouchStart);
     window.removeEventListener('gamepadconnected', this.onGamepadConnected);
     window.removeEventListener('gamepaddisconnected', this.onGamepadDisconnected);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('mousemove', this.onMouseMove);
+    window.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('wheel', this.onWheel);
     if (this.canvasEl) {
-      this.canvasEl.removeEventListener('mousedown', this.onMouseDown);
       this.canvasEl.removeEventListener('contextmenu', this.onContextMenu);
     }
   }

@@ -16,11 +16,24 @@ export interface SpatialKeyPose {
 interface KeyClipVoice {
   source: AudioBufferSourceNode;
   muffleFilter: BiquadFilterNode;
+  shaper: WaveShaperNode;
+  dryGain: GainNode;
+  wetGain: GainNode;
   panner: StereoPannerNode;
   gainNode: GainNode;
 }
 
 const KEY_AUDIO_URL = `${import.meta.env.BASE_URL}assets/aistudio/keys-keys-keys-o-algo-clip_8a6195bd.mp3`;
+
+function createDistortionCurve(amount = 18): Float32Array<ArrayBuffer> {
+  const n = 256;
+  const curve = new Float32Array(new ArrayBuffer(n * 4));
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / n - 1;
+    curve[i] = ((3 + amount) * x * 20 * (Math.PI / 180)) / (Math.PI + amount * Math.abs(x));
+  }
+  return curve;
+}
 
 class HorrorAudioEngine {
   private ctx: AudioContext | null = null;
@@ -36,6 +49,11 @@ class HorrorAudioEngine {
   private keyClipBuffer: AudioBuffer | null = null;
   private keyClipLoading = false;
   private keyVoices = new Map<number, KeyClipVoice>();
+  private distortionCurve = createDistortionCurve(22);
+
+  // Subtle TV-static proximity hiss loop driven by closest Key proximity
+  private staticSource: AudioBufferSourceNode | null = null;
+  private staticGain: GainNode | null = null;
 
   public unlock(): void {
     if (!this.ctx) {
@@ -75,6 +93,7 @@ class HorrorAudioEngine {
 
     if (!this.droneStarted && this.ctx && this.ambienceGain) {
       this.startAmbience();
+      this.startProximityStaticChannel();
       this.droneStarted = true;
     }
   }
@@ -90,7 +109,6 @@ class HorrorAudioEngine {
         this.keyClipBuffer = await this.ctx.decodeAudioData(arrayBuf);
       }
     } catch {
-      // Fallback synthesized buffer if audio fetch is unavailable
       this.keyClipBuffer = this.createFallbackKeyBuffer();
     } finally {
       this.keyClipLoading = false;
@@ -137,6 +155,29 @@ class HorrorAudioEngine {
       data[i] = Math.random() < 0.04 ? r * 1.45 : r * 0.72;
     }
     return buffer;
+  }
+
+  private startProximityStaticChannel(): void {
+    if (!this.ctx || !this.compressor || !this.noiseBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 2850;
+    bp.Q.value = 0.85;
+
+    const gain = this.ctx.createGain();
+    gain.gain.value = 0;
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.compressor);
+    src.start();
+
+    this.staticSource = src;
+    this.staticGain = gain;
   }
 
   private startAmbience(): void {
@@ -265,6 +306,16 @@ class HorrorAudioEngine {
     muffleFilter.type = 'lowpass';
     muffleFilter.frequency.value = 900;
 
+    const shaper = this.ctx.createWaveShaper();
+    shaper.curve = this.distortionCurve;
+    shaper.oversample = '2x';
+
+    const dryGain = this.ctx.createGain();
+    dryGain.gain.value = 1.0;
+
+    const wetGain = this.ctx.createGain();
+    wetGain.gain.value = 0.0;
+
     const panner = this.ctx.createStereoPanner();
     panner.pan.value = 0;
 
@@ -272,7 +323,11 @@ class HorrorAudioEngine {
     gainNode.gain.value = 0.001;
 
     source.connect(muffleFilter);
-    muffleFilter.connect(panner);
+    muffleFilter.connect(dryGain);
+    muffleFilter.connect(shaper);
+    shaper.connect(wetGain);
+    dryGain.connect(panner);
+    wetGain.connect(panner);
     panner.connect(gainNode);
     gainNode.connect(this.compressor);
 
@@ -282,13 +337,13 @@ class HorrorAudioEngine {
         : 0;
     source.start(now, startOffset);
 
-    return { source, muffleFilter, panner, gainNode };
+    return { source, muffleFilter, shaper, dryGain, wetGain, panner, gainNode };
   }
 
   /**
-   * Plays the attached Key MP3 clip for every living Key on the ship:
-   * - Hearable everywhere across the ship at a haunting distant baseline
-   * - Smoothly gets louder, clearer, and spatially panned the closer a Key gets to you
+   * Plays the attached Key audio clip for living Keys:
+   * - Always faintly hearable across the ship
+   * - Louder, clearer, spatially panned, with soft TV-static interference when Keys close in
    */
   public updateKeySpatialAudio(
     listeners: AudioListenerPose[],
@@ -315,7 +370,6 @@ class HorrorAudioEngine {
     }
 
     const activeIds = new Set(keys.map((k) => k.id));
-
     for (const [id, voice] of this.keyVoices.entries()) {
       if (!activeIds.has(id)) {
         this.disposeKeyVoice(voice);
@@ -324,8 +378,8 @@ class HorrorAudioEngine {
     }
 
     const now = this.ctx.currentTime;
-    // Scale baseline down slightly when many Keys exist so distant echo stays balanced
     const farBaseline = 0.055 / Math.sqrt(Math.max(1, keys.length / 2.5));
+    let closestAnyDist = Infinity;
 
     for (const key of keys) {
       let voice = this.keyVoices.get(key.id);
@@ -336,7 +390,6 @@ class HorrorAudioEngine {
         this.keyVoices.set(key.id, voice);
       }
 
-      // Nearest living player determines loudness & stereo bearing
       let bestDist = Infinity;
       let bestListener = listeners[0];
       for (const l of listeners) {
@@ -346,10 +399,10 @@ class HorrorAudioEngine {
           bestListener = l;
         }
       }
+      if (bestDist < closestAnyDist) closestAnyDist = bestDist;
 
-      // Distance attenuation: always >= farBaseline anywhere on map, rises steeply when close
       const midProx = Math.max(0, 1 - bestDist / 46);
-      const nearProx = Math.max(0, 1 - bestDist / 14);
+      const nearProx = Math.max(0, 1 - bestDist / 13.5);
       const chaseBoost = key.activeChasing ? 1.24 : 0.9;
       const targetGain = Math.min(
         1.15,
@@ -357,7 +410,6 @@ class HorrorAudioEngine {
           chaseBoost
       );
 
-      // Stereo pan from nearest player's facing yaw
       const dx = key.x - bestListener.x;
       const dz = key.z - bestListener.z;
       const len = Math.max(0.01, Math.hypot(dx, dz));
@@ -366,14 +418,22 @@ class HorrorAudioEngine {
         Math.min(1, (dx * Math.cos(bestListener.yaw) - dz * Math.sin(bestListener.yaw)) / len)
       );
 
-      // Muffled echo far across ship (~650Hz), crystal clear & piercing nearby (~11kHz)
       const cutoff = 650 + Math.pow(midProx, 1.4) * 10500;
       const rate = (0.96 + (key.id % 5) * 0.016) * (key.activeChasing ? 1.04 : 1.0);
+      // Soft TV-static grit ramps up smoothly inside 13m
+      const wetRatio = Math.min(0.62, Math.pow(nearProx, 1.6) * (key.activeChasing ? 0.62 : 0.35));
 
       voice.panner.pan.setTargetAtTime(pan, now, 0.06);
       voice.muffleFilter.frequency.setTargetAtTime(cutoff, now, 0.08);
+      voice.wetGain.gain.setTargetAtTime(wetRatio, now, 0.08);
+      voice.dryGain.gain.setTargetAtTime(1 - wetRatio * 0.45, now, 0.08);
       voice.gainNode.gain.setTargetAtTime(targetGain, now, 0.08);
       voice.source.playbackRate.setTargetAtTime(rate, now, 0.25);
+    }
+
+    if (this.staticGain) {
+      const staticProx = keys.length > 0 ? Math.max(0, 1 - closestAnyDist / 14) : 0;
+      this.staticGain.gain.setTargetAtTime(Math.pow(staticProx, 1.8) * 0.14, now, 0.08);
     }
   }
 
@@ -382,7 +442,7 @@ class HorrorAudioEngine {
       voice.source.stop();
       voice.gainNode.disconnect();
     } catch {
-      // ignore already stopped
+      // ignore
     }
   }
 
@@ -391,6 +451,9 @@ class HorrorAudioEngine {
     const now = this.ctx.currentTime;
     for (const voice of this.keyVoices.values()) {
       voice.gainNode.gain.setTargetAtTime(0, now, 0.06);
+    }
+    if (this.staticGain) {
+      this.staticGain.gain.setTargetAtTime(0, now, 0.06);
     }
   }
 
@@ -570,6 +633,82 @@ class HorrorAudioEngine {
     });
   }
 
+  public playMissionProgress(): void {
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.exponentialRampToValueAtTime(990, now + 0.08);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.14, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  public playMissionComplete(): void {
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + i * 0.075);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.18, now + i * 0.075);
+      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.075 + 0.34);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now + i * 0.075);
+      osc.stop(now + i * 0.075 + 0.36);
+    });
+  }
+
+  public playEscapePhaseAlarm(): void {
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    [0, 0.52].forEach((offset) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(420, now + offset);
+      osc.frequency.linearRampToValueAtTime(220, now + offset + 0.4);
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 1200;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now + offset);
+      g.gain.linearRampToValueAtTime(0.24, now + offset + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.44);
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.46);
+    });
+  }
+
+  public playEscapeKeyFound(): void {
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    [587.33, 880, 1174.66].forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.09);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.2, now + i * 0.09);
+      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.09 + 0.42);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now + i * 0.09);
+      osc.stop(now + i * 0.09 + 0.45);
+    });
+  }
+
   public playKeyHit(killed: boolean): void {
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
@@ -698,6 +837,14 @@ class HorrorAudioEngine {
     if (this.groanTimer !== null) {
       clearInterval(this.groanTimer);
       this.groanTimer = null;
+    }
+    if (this.staticSource) {
+      try {
+        this.staticSource.stop();
+      } catch {
+        // ignore
+      }
+      this.staticSource = null;
     }
     for (const v of this.keyVoices.values()) {
       this.disposeKeyVoice(v);
