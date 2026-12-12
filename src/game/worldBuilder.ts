@@ -4,10 +4,14 @@ import {
   EMERGENCY_LIGHTS,
   EXIT_DOOR_CELLS,
   EXIT_PAD_CENTER_CELL,
+  EXIT_DOOR_CENTER_CELL,
   GRID_COLS,
   GRID_ROWS,
   HOLO_TABLE_CELL,
+  KEY_SPAWN_CELLS,
+  MAP_ROOMS,
   MISSION_STATION_SPECS,
+  PLAYER_SPAWNS,
   REACTOR_CORE_CELL,
   SECURITY_TERMINAL_CELL,
   SHIP_MAP,
@@ -15,6 +19,8 @@ import {
   WORLD_SUPPLIES,
   cellToWorld,
   generateDrawerPlacements,
+  isVoidCell,
+  worldToCell,
 } from './mapData';
 import {
   DrawerCabinetRig,
@@ -89,6 +95,17 @@ interface SteamPlume {
   phases: Float32Array;
 }
 
+interface WorldCollider {
+  type: 'circle' | 'obb';
+  x: number;
+  z: number;
+  r?: number;
+  halfW?: number;
+  halfD?: number;
+  yaw?: number;
+  maxY?: number;
+}
+
 export interface SpaceshipWorld {
   root: THREE.Group;
   wallMeshes: THREE.Object3D[];
@@ -108,6 +125,7 @@ export interface SpaceshipWorld {
   jupiterMesh: THREE.Mesh;
   dustPoints: THREE.Points;
   steamPlumes: SteamPlume[];
+  propColliders: WorldCollider[];
   setExitUnlocked: (unlocked: boolean) => void;
   setSecurityUnlocked: (unlocked: boolean) => void;
   setMissionProgressVisual: (missionId: MissionId, countDone: number, completed: boolean) => void;
@@ -142,6 +160,11 @@ function freezeStaticTree(obj: THREE.Object3D): void {
   });
 }
 
+function addCollider(buckets: WorldCollider[][], col: number, row: number, collider: WorldCollider): void {
+  if (col < 0 || col >= GRID_COLS || row < 0 || row >= GRID_ROWS) return;
+  buckets[row * GRID_COLS + col].push(collider);
+}
+
 export function buildSpaceshipWorld(
   textures: ProceduralTextureSet,
   isSoftwareGl: boolean,
@@ -154,8 +177,26 @@ export function buildSpaceshipWorld(
   const shipWidth = GRID_COLS * CELL_SIZE;
   const shipDepth = GRID_ROWS * CELL_SIZE;
 
-  // Floor & Ceiling
+  // Spatial bucket grid for collision (44x44 cells)
+  const buckets: WorldCollider[][] = [];
+  for (let i = 0; i < GRID_ROWS * GRID_COLS; i++) buckets.push([]);
+
+  // =========================================================================
+  // FLOOR & CEILING — per-tile instanced, only on non-void cells
+  // =========================================================================
   const isLow = preset.id === 'low';
+
+  const floorTiles: { x: number; z: number }[] = [];
+  const ceilTiles: { x: number; z: number }[] = [];
+  for (let r = 0; r < GRID_ROWS; r++) {
+    for (let c = 0; c < GRID_COLS; c++) {
+      if (isVoidCell(c, r)) continue;
+      const pos = cellToWorld(c, r);
+      floorTiles.push(pos);
+      ceilTiles.push(pos);
+    }
+  }
+
   const floorMat = new THREE.MeshStandardMaterial({
     map: textures.floorColor,
     roughnessMap: textures.floorRoughness,
@@ -167,15 +208,20 @@ export function buildSpaceshipWorld(
     metalness: isLow ? 0.5 : 0.64,
     envMapIntensity: preset.envMapIntensity,
   });
-  const floor = new THREE.Mesh(
-    sharedGeo('world_floor_plane', () => new THREE.PlaneGeometry(shipWidth, shipDepth)),
-    floorMat
-  );
-  floor.rotation.x = -Math.PI / 2;
-  floor.receiveShadow = true;
-  floor.updateMatrix();
-  floor.matrixAutoUpdate = false;
-  root.add(floor);
+  const floorGeo = sharedGeo('world_floor_tile', () => new THREE.PlaneGeometry(CELL_SIZE, CELL_SIZE));
+  const floorInst = new THREE.InstancedMesh(floorGeo, floorMat, floorTiles.length);
+  floorInst.receiveShadow = true;
+  const dummy = new THREE.Object3D();
+  floorTiles.forEach((pos, idx) => {
+    dummy.position.set(pos.x, 0, pos.z);
+    dummy.rotation.x = -Math.PI / 2;
+    dummy.updateMatrix();
+    floorInst.setMatrixAt(idx, dummy.matrix);
+  });
+  floorInst.instanceMatrix.needsUpdate = true;
+  floorInst.computeBoundingSphere();
+  floorInst.matrixAutoUpdate = false;
+  root.add(floorInst);
 
   const ceilMat = new THREE.MeshStandardMaterial({
     map: textures.ceilingColor,
@@ -187,17 +233,22 @@ export function buildSpaceshipWorld(
     metalness: isLow ? 0.2 : 0.38,
     envMapIntensity: preset.envMapIntensity,
   });
-  const ceiling = new THREE.Mesh(
-    sharedGeo('world_ceil_plane', () => new THREE.PlaneGeometry(shipWidth, shipDepth)),
-    ceilMat
-  );
-  ceiling.rotation.x = Math.PI / 2;
-  ceiling.position.y = WALL_HEIGHT;
-  ceiling.updateMatrix();
-  ceiling.matrixAutoUpdate = false;
-  root.add(ceiling);
+  const ceilGeo = sharedGeo('world_ceil_tile', () => new THREE.PlaneGeometry(CELL_SIZE, CELL_SIZE));
+  const ceilInst = new THREE.InstancedMesh(ceilGeo, ceilMat, ceilTiles.length);
+  ceilTiles.forEach((pos, idx) => {
+    dummy.position.set(pos.x, WALL_HEIGHT, pos.z);
+    dummy.rotation.x = Math.PI / 2;
+    dummy.updateMatrix();
+    ceilInst.setMatrixAt(idx, dummy.matrix);
+  });
+  ceilInst.instanceMatrix.needsUpdate = true;
+  ceilInst.computeBoundingSphere();
+  ceilInst.matrixAutoUpdate = false;
+  root.add(ceilInst);
 
-  // Bulkhead Walls (InstancedMesh + frozen)
+  // =========================================================================
+  // BULKHEAD WALLS — '#' cells only
+  // =========================================================================
   const wallGeo = sharedGeo('world_wall_box', () => new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT, CELL_SIZE));
   const wallMat = new THREE.MeshStandardMaterial({
     map: textures.wallColor,
@@ -214,7 +265,7 @@ export function buildSpaceshipWorld(
 
   const wallCells: { x: number; z: number }[] = [];
   const glassCells: { x: number; z: number }[] = [];
-  let secDoorCell = { col: 32, row: 4 };
+  let secDoorCell = { col: 35, row: 6 };
 
   for (let r = 0; r < GRID_ROWS; r++) {
     for (let c = 0; c < GRID_COLS; c++) {
@@ -226,7 +277,6 @@ export function buildSpaceshipWorld(
     }
   }
 
-  const dummy = new THREE.Object3D();
   const wallInstanced = new THREE.InstancedMesh(wallGeo, wallMat, wallCells.length);
   wallInstanced.castShadow = !isSoftwareGl;
   wallInstanced.receiveShadow = true;
@@ -243,7 +293,10 @@ export function buildSpaceshipWorld(
   root.add(wallInstanced);
   wallMeshes.push(wallInstanced);
 
-  // Central Operations Observation Viewport ('G' cols 17..22, row 0) overlooking Jupiter
+  // =========================================================================
+  // OBSERVATION VIEWPORT GLASS ('G' cells)
+  // Waist sill 0..1.0m, header 3.15..3.8m, transparent glass pane between
+  // =========================================================================
   const glassFrameMat = new THREE.MeshStandardMaterial({
     color: 0x1e293b,
     roughness: 0.4,
@@ -275,6 +328,7 @@ export function buildSpaceshipWorld(
     sillTop.updateMatrix();
     sillTop.matrixAutoUpdate = false;
     root.add(sillTop);
+    wallMeshes.push(sillTop);
 
     const pane = new THREE.Mesh(paneGeo, viewportGlassMat);
     pane.position.set(pos.x, 1.0 + (WALL_HEIGHT - 1.65) * 0.5, pos.z);
@@ -283,7 +337,10 @@ export function buildSpaceshipWorld(
     root.add(pane);
   });
 
-  // Outer Deep Space Starfield + Giant Jupiter beyond North Observation Bridge (col 19.5, row 0)
+  // =========================================================================
+  // JUPITER + STARFIELD beyond north viewport
+  // bridgeCenter = cellToWorld(21.5, 0), Jupiter radius 28 at (x+4, 6, z-56)
+  // =========================================================================
   const jupMat = new THREE.MeshStandardMaterial({
     map: textures.jupiterColor,
     roughness: 0.85,
@@ -295,8 +352,8 @@ export function buildSpaceshipWorld(
     sharedGeo('world_jupiter', () => new THREE.SphereGeometry(28, 28, 18)),
     jupMat
   );
-  const bridgeCenter = cellToWorld(19.5, 0);
-  jupiterMesh.position.set(bridgeCenter.x + 4, 6, bridgeCenter.z - 54);
+  const bridgeCenter = cellToWorld(HOLO_TABLE_CELL.col, 0);
+  jupiterMesh.position.set(bridgeCenter.x + 4, 6, bridgeCenter.z - 56);
   root.add(jupiterMesh);
 
   const starCount = 420;
@@ -315,7 +372,9 @@ export function buildSpaceshipWorld(
     )
   );
 
-  // Structural Ceiling Ribs & Overhead Pipes (InstancedMesh)
+  // =========================================================================
+  // CEILING RIBS & OVERHEAD PIPES on '.' cells
+  // =========================================================================
   const ribMat = new THREE.MeshStandardMaterial({
     color: 0x161d28,
     roughness: 0.52,
@@ -386,43 +445,35 @@ export function buildSpaceshipWorld(
   pipeNsInstanced.matrixAutoUpdate = false;
   root.add(pipeNsInstanced);
 
-  // Industrial Stencil Bulkhead Sector Signage across ALL 10 sectors (matching reference A-1 / A-2 / B-1)
-  [
-    { col: 19.5, row: 11.2, ox: 0, oz: 0, rotY: 0, code: 'A-1', sub: 'CENTRAL OPS', accent: '#38bdf8' },
-    { col: 12, row: 12, ox: -0.45, oz: 0, rotY: Math.PI / 2, code: 'A-2', sub: 'MEDICAL BAY', accent: '#2dd4bf' },
-    { col: 15, row: 3, ox: -0.46, oz: 0, rotY: Math.PI / 2, code: 'B-1', sub: 'OBS BRIDGE', accent: '#60a5fa' },
-    { col: 12, row: 32, ox: 0.45, oz: 0, rotY: -Math.PI / 2, code: 'B-2', sub: 'REACTOR CORE', accent: '#22d3ee' },
-    { col: 13, row: 5, ox: 0.45, oz: 0, rotY: -Math.PI / 2, code: 'B-3', sub: 'RESEARCH LABS', accent: '#2dd4bf' },
-    { col: 26, row: 5, ox: -0.45, oz: 0, rotY: Math.PI / 2, code: 'C-1', sub: 'SECURITY DEPT', accent: '#f59e0b' },
-    { col: 27, row: 12, ox: 0.45, oz: 0, rotY: -Math.PI / 2, code: 'C-2', sub: 'CREW QUARTERS', accent: '#93c5fd' },
-    { col: 10, row: 20, ox: 0.45, oz: 0, rotY: -Math.PI / 2, code: 'D-1', sub: 'ENGINEERING', accent: '#f97316' },
-    { col: 28, row: 20, ox: -0.45, oz: 0, rotY: Math.PI / 2, code: 'D-2', sub: 'STORAGE DECK', accent: '#f59e0b' },
-    { col: 15, row: 20, ox: -0.45, oz: 0, rotY: Math.PI / 2, code: 'M-1', sub: 'MAINTENANCE', accent: '#d97706' },
-    { col: 34.5, row: 33.1, ox: 0, oz: 0, rotY: 0, code: 'E-1', sub: 'ESCAPE AIRLOCK', accent: '#ef4444' },
-  ].forEach((sg) => {
-    const tex = textures.createSectorSignTexture(sg.code, sg.sub, sg.accent);
+  // =========================================================================
+  // SECTOR SIGNAGE from MAP_ROOMS labels
+  // =========================================================================
+  MAP_ROOMS.forEach((room) => {
+    const tex = textures.createSectorSignTexture(room.code, room.short, room.color);
     const plate = createSectorSignPlate(tex);
-    const w = cellToWorld(sg.col, sg.row);
-    plate.position.set(w.x + sg.ox * CELL_SIZE, 2.28, w.z + sg.oz * CELL_SIZE);
-    plate.rotation.y = sg.rotY;
+    const w = cellToWorld(room.labelX, room.labelZ);
+    plate.position.set(w.x, 2.28, w.z);
+    plate.rotation.y = 0;
     freezeStaticTree(plate);
     root.add(plate);
   });
 
-  // Animated Ceiling Ventilation Fans across key intersections
+  // =========================================================================
+  // CEILING FANS
+  // =========================================================================
   const fanBlades: THREE.Group[] = [];
   [
-    { col: 19.5, row: 14.5 },
-    { col: 19.5, row: 4 },
-    { col: 4, row: 3 },
+    { col: 21.5, row: 8.5 },
+    { col: 21.5, row: 2 },
+    { col: 2, row: 4 },
     { col: 5, row: 14 },
-    { col: 28, row: 4 },
-    { col: 35, row: 3 },
-    { col: 33, row: 14 },
-    { col: 5, row: 24 },
-    { col: 6.5, row: 35 },
+    { col: 33, row: 4 },
+    { col: 40, row: 3 },
+    { col: 37, row: 14 },
+    { col: 4, row: 24 },
+    { col: 5, row: 35 },
     { col: 19, row: 26 },
-    { col: 34, row: 24 },
+    { col: 37, row: 24 },
     { col: 34.5, row: 32 },
   ].forEach((fc) => {
     const fan = createCeilingFanModel();
@@ -432,9 +483,12 @@ export function buildSpaceshipWorld(
     fanBlades.push(fan.blades);
   });
 
-  // Wall Conduit & Electrical Junction Panels
+  // =========================================================================
+  // WALL CONDUIT & ELECTRICAL PANELS
+  // =========================================================================
   const animatedScreenMats: { mat: THREE.MeshStandardMaterial; phase: number; spark?: boolean }[] = [];
   const sparkCoords: { x: number; y: number; z: number; phase: number }[] = [];
+  const tmpColor = new THREE.Color();
 
   const conduitSpecs: {
     col: number;
@@ -445,17 +499,17 @@ export function buildSpaceshipWorld(
     color: number;
     spark?: boolean;
   }[] = [
-    { col: 17, row: 11, ox: 0, oz: -0.45, rotY: 0, color: 0x38bdf8 },
-    { col: 22, row: 11, ox: 0, oz: -0.45, rotY: 0, color: 0x38bdf8 },
-    { col: 1, row: 20, ox: -0.45, oz: 0, rotY: Math.PI / 2, color: 0xf97316, spark: true },
+    { col: 20, row: 6, ox: 0, oz: -0.45, rotY: 0, color: 0x38bdf8 },
+    { col: 23, row: 6, ox: 0, oz: -0.45, rotY: 0, color: 0x38bdf8 },
+    { col: 1, row: 21, ox: -0.45, oz: 0, rotY: Math.PI / 2, color: 0xf97316, spark: true },
     { col: 1, row: 32, ox: -0.45, oz: 0, rotY: Math.PI / 2, color: 0x22d3ee, spark: true },
     { col: 19, row: 22, ox: 0, oz: 0.45, rotY: Math.PI, color: 0xd97706, spark: true },
     { col: 29, row: 24, ox: -0.45, oz: 0, rotY: Math.PI / 2, color: 0xf59e0b },
     { col: 29, row: 33, ox: -0.45, oz: 0, rotY: Math.PI / 2, color: 0xef4444, spark: true },
     { col: 1, row: 14, ox: -0.45, oz: 0, rotY: Math.PI / 2, color: 0x2dd4bf },
-    { col: 26, row: 3, ox: -0.45, oz: 0, rotY: Math.PI / 2, color: 0xf59e0b },
-    { col: 13, row: 1, ox: 0.45, oz: 0, rotY: -Math.PI / 2, color: 0x38bdf8 },
-    { col: 38, row: 12, ox: 0.45, oz: 0, rotY: -Math.PI / 2, color: 0x93c5fd },
+    { col: 33, row: 4, ox: -0.45, oz: 0, rotY: Math.PI / 2, color: 0xf59e0b },
+    { col: 2, row: 4, ox: 0.45, oz: 0, rotY: -Math.PI / 2, color: 0x38bdf8 },
+    { col: 42, row: 13, ox: 0.45, oz: 0, rotY: -Math.PI / 2, color: 0x93c5fd },
     { col: 20, row: 28, ox: 0, oz: -0.45, rotY: 0, color: 0xef4444, spark: true },
   ];
 
@@ -477,7 +531,9 @@ export function buildSpaceshipWorld(
     }
   });
 
-  // Hazard Floor Decals (Security Armory Threshold + Exit Blast Doors)
+  // =========================================================================
+  // HAZARD FLOOR DECALS — Security Armory threshold + Exit Blast Doors
+  // =========================================================================
   const hazardMat = new THREE.MeshStandardMaterial({
     map: textures.hazardColor,
     roughness: 0.6,
@@ -486,6 +542,7 @@ export function buildSpaceshipWorld(
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+
   const secHazFloor = new THREE.Mesh(
     sharedGeo('haz_sec', () => new THREE.PlaneGeometry(CELL_SIZE * 0.65, CELL_SIZE)),
     hazardMat
@@ -497,108 +554,198 @@ export function buildSpaceshipWorld(
   secHazFloor.matrixAutoUpdate = false;
   root.add(secHazFloor);
 
-  // Central Operations Holographic Tactical Table (19.5, 14.5)
+  // =========================================================================
+  // CENTRAL OPERATIONS HOLOGRAPHIC TACTICAL TABLE
+  // (col: 21.5, row: 8.5) — circular collider radius 0.94, height 1.15m
+  // =========================================================================
   const holoTable = createBridgeHoloTableModel();
   const holoPos = cellToWorld(HOLO_TABLE_CELL.col, HOLO_TABLE_CELL.row);
   holoTable.group.position.set(holoPos.x, 0, holoPos.z);
   root.add(holoTable.group);
 
-  // Console Desks across Central Ops, Research, Security, Escape Staging
+  addCollider(buckets, Math.floor(HOLO_TABLE_CELL.col), Math.floor(HOLO_TABLE_CELL.row), {
+    type: 'circle', x: holoPos.x, z: holoPos.z, r: 0.94, maxY: 1.15,
+  });
+
+  // =========================================================================
+  // CONSOLE DESKS
+  // =========================================================================
   [
-    { col: 16.5, row: 1.3, rotY: Math.PI, color: 0x38bdf8 },
-    { col: 22.5, row: 1.3, rotY: Math.PI, color: 0x38bdf8 },
-    { col: 28.0, row: 1.3, rotY: Math.PI, color: 0xf59e0b },
-    { col: 11.2, row: 1.3, rotY: Math.PI, color: 0x2dd4bf },
-    { col: 1.8, row: 5.2, rotY: Math.PI / 2, color: 0x38bdf8 },
-    { col: 36.2, row: 14.8, rotY: 0, color: 0x93c5fd },
-    { col: 36.5, row: 32.3, rotY: -Math.PI / 2, color: 0xef4444 },
+    { col: 20, row: 1, ox: -0.25, oz: 0, rotY: Math.PI, color: 0x38bdf8 },
+    { col: 23, row: 1, ox: -0.25, oz: 0, rotY: Math.PI, color: 0x38bdf8 },
+    { col: 17, row: 6, ox: -0.28, oz: 0, rotY: Math.PI / 2, color: 0x38bdf8 },
+    { col: 26, row: 6, ox: 0.28, oz: 0, rotY: -Math.PI / 2, color: 0x38bdf8 },
+    { col: 17, row: 15, ox: -0.24, oz: 0, rotY: 0, color: 0x38bdf8 },
+    { col: 26, row: 15, ox: -0.24, oz: 0, rotY: 0, color: 0x38bdf8 },
+    { col: 29, row: 5, ox: -0.25, oz: 0, rotY: Math.PI / 2, color: 0xf59e0b },
+    { col: 5, row: 29, ox: 0.25, oz: 0, rotY: Math.PI, color: 0xf97316 },
+    { col: 10, row: 40, ox: 0.24, oz: 0, rotY: Math.PI, color: 0x22d3ee },
+    { col: 36, row: 33, ox: -0.24, oz: 0, rotY: 0, color: 0xef4444 },
   ].forEach((dc, idx) => {
     const desk = createConsoleDeskModel(dc.color);
     const w = cellToWorld(dc.col, dc.row);
-    desk.group.position.set(w.x, 0, w.z);
+    desk.group.position.set(w.x + dc.ox * CELL_SIZE, 0, w.z + dc.oz * CELL_SIZE);
     desk.group.rotation.y = dc.rotY;
     freezeStaticTree(desk.group);
     root.add(desk.group);
     animatedScreenMats.push({ mat: desk.screenMat, phase: idx * 0.9 });
+
+    addCollider(buckets, dc.col, dc.row, {
+      type: 'obb', x: desk.group.position.x, z: desk.group.position.z,
+      halfW: 0.5, halfD: 0.5, yaw: dc.rotY, maxY: 0.8,
+    });
   });
 
-  // Medical Facility Surgical Gurneys & Cryo Pods
+  // =========================================================================
+  // MEDICAL FACILITY — GURNEYS & CRYO PODS
+  // =========================================================================
   [
-    { col: 4.5, row: 12.2, rotY: 0 },
-    { col: 8.2, row: 14.2, rotY: 0 },
-    { col: 2.2, row: 18.0, rotY: Math.PI / 2 },
+    { col: 2, row: 15, ox: 0.15, oz: 0, rotY: 0 },
+    { col: 5, row: 15, ox: 0, oz: 0, rotY: 0 },
   ].forEach((gm, idx) => {
     const gurney = createMedbayGurneyModel();
     const w = cellToWorld(gm.col, gm.row);
-    gurney.group.position.set(w.x, 0, w.z);
+    gurney.group.position.set(w.x + gm.ox * CELL_SIZE, 0, w.z + gm.oz * CELL_SIZE);
     gurney.group.rotation.y = gm.rotY;
     freezeStaticTree(gurney.group);
     root.add(gurney.group);
     animatedScreenMats.push({ mat: gurney.screenMat, phase: idx * 1.7 });
+
+    addCollider(buckets, gm.col, gm.row, {
+      type: 'obb', x: gurney.group.position.x, z: gurney.group.position.z,
+      halfW: 0.5, halfD: 1.0, yaw: gm.rotY, maxY: 1.0,
+    });
   });
 
   [
-    { col: 10.6, row: 11.8 },
-    { col: 12.2, row: 11.8 },
-    { col: 6.2, row: 18.2 },
-    { col: 11.8, row: 18.2 },
+    { col: 9, row: 15, ox: -0.25, oz: 0, rotY: 0 },
+    { col: 8, row: 17, ox: 0, oz: 0, rotY: Math.PI },
   ].forEach((cp) => {
     const pod = createCryoPodModel();
     const w = cellToWorld(cp.col, cp.row);
-    pod.position.set(w.x, 0, w.z);
+    pod.position.set(w.x + cp.ox * CELL_SIZE, 0, w.z + cp.oz * CELL_SIZE);
     freezeStaticTree(pod);
     root.add(pod);
+
+    addCollider(buckets, cp.col, cp.row, {
+      type: 'circle', x: pod.position.x, z: pod.position.z, r: 0.6, maxY: 2.0,
+    });
   });
 
-  // Research Laboratories Bio-Containment Specimen Tanks
+  // =========================================================================
+  // RESEARCH LABS — BIO-CONTAINMENT SPECIMEN TANKS & CARTS
+  // =========================================================================
   [
-    { col: 2.2, row: 1.5 },
-    { col: 5.8, row: 1.5 },
-    { col: 11.8, row: 2.4 },
-    { col: 1.6, row: 7.8 },
+    { col: 5, row: 6 },
+    { col: 12, row: 5 },
   ].forEach((lt) => {
     const tank = createLabTankModel();
     const w = cellToWorld(lt.col, lt.row);
     tank.position.set(w.x, 0, w.z);
     freezeStaticTree(tank);
     root.add(tank);
+
+    addCollider(buckets, lt.col, lt.row, {
+      type: 'circle', x: tank.position.x, z: tank.position.z, r: 0.7, maxY: 1.8,
+    });
   });
 
-  // Crew Quarters Bunk Beds
   [
-    { col: 31.2, row: 10.4, rotY: 0 },
-    { col: 36.2, row: 10.4, rotY: 0 },
-    { col: 36.2, row: 18.4, rotY: Math.PI },
-    { col: 28.4, row: 16.4, rotY: Math.PI / 2 },
+    { col: 6, row: 8, rotY: 0.35 },
+    { col: 3, row: 8, ox: -0.2, oz: 0, rotY: -0.25 },
+  ].forEach((lc) => {
+    const cart = createLabCartModel(0x2dd4bf);
+    const w = cellToWorld(lc.col, lc.row);
+    cart.position.set(w.x + (lc.ox ?? 0) * CELL_SIZE, 0, w.z + (lc.oz ?? 0) * CELL_SIZE);
+    cart.rotation.y = lc.rotY;
+    freezeStaticTree(cart);
+    root.add(cart);
+  });
+
+  {
+    const w = cellToWorld(6, 17);
+    const cart = createLabCartModel(0x2dd4bf);
+    cart.position.set(w.x + 0.2 * CELL_SIZE, 0, w.z);
+    cart.rotation.y = 0.2;
+    freezeStaticTree(cart);
+    root.add(cart);
+  }
+
+  // =========================================================================
+  // CREW QUARTERS — BUNK BEDS & LOCKER BANKS
+  // =========================================================================
+  [
+    { col: 35, row: 15, ox: 0.15, oz: 0, rotY: 0 },
+    { col: 39, row: 13, ox: -0.22, oz: 0, rotY: 0 },
   ].forEach((bk) => {
     const bunk = createBunkBedModel();
     const w = cellToWorld(bk.col, bk.row);
-    bunk.position.set(w.x, 0, w.z);
+    bunk.position.set(w.x + bk.ox * CELL_SIZE, 0, w.z + bk.oz * CELL_SIZE);
     bunk.rotation.y = bk.rotY;
     freezeStaticTree(bunk);
     root.add(bunk);
+
+    addCollider(buckets, bk.col, bk.row, {
+      type: 'obb', x: bunk.position.x, z: bunk.position.z,
+      halfW: 0.6, halfD: 1.1, yaw: bk.rotY, maxY: 1.6,
+    });
   });
 
-  // Reactor Core Turbine Column (SW Reactor Core Chamber)
-  const reactorGroup = createReactorCoreModel();
-  const reactorPos = cellToWorld(REACTOR_CORE_CELL.col, REACTOR_CORE_CELL.row);
-  reactorGroup.position.set(reactorPos.x, 0, reactorPos.z);
-  root.add(reactorGroup);
+  [
+    { col: 34, row: 9, ox: 0.32, oz: 0, rotY: Math.PI },
+    { col: 35, row: 17, ox: 0.3, oz: 0, rotY: Math.PI },
+    { col: 40, row: 17, ox: 0.28, oz: 0, rotY: -Math.PI / 2 },
+  ].forEach((lk) => {
+    const locker = createLockerBankModel();
+    const w = cellToWorld(lk.col, lk.row);
+    locker.position.set(w.x + lk.ox * CELL_SIZE, 0, w.z + lk.oz * CELL_SIZE);
+    locker.rotation.y = lk.rotY;
+    freezeStaticTree(locker);
+    root.add(locker);
 
-  // Instanced Cargo Stacks (Big Crates, Hazard Stripes, Top Crates, Coolant Barrels)
+    addCollider(buckets, lk.col, lk.row, {
+      type: 'obb', x: locker.position.x, z: locker.position.z,
+      halfW: 0.6, halfD: 0.8, yaw: lk.rotY, maxY: 1.8,
+    });
+  });
+
+  // =========================================================================
+  // SECURITY ARMORY — WEAPON RACKS
+  // =========================================================================
+  [
+    { col: 37, row: 4, ox: -0.34, oz: 0, rotY: 0 },
+    { col: 39, row: 4, ox: -0.34, oz: 0, rotY: 0 },
+  ].forEach((wr) => {
+    const rack = createWeaponRackModel();
+    const w = cellToWorld(wr.col, wr.row);
+    rack.position.set(w.x + wr.ox * CELL_SIZE, 0, w.z + wr.oz * CELL_SIZE);
+    rack.rotation.y = wr.rotY;
+    freezeStaticTree(rack);
+    root.add(rack);
+
+    addCollider(buckets, wr.col, wr.row, {
+      type: 'obb', x: rack.position.x, z: rack.position.z,
+      halfW: 0.7, halfD: 0.4, yaw: wr.rotY, maxY: 1.6,
+    });
+  });
+
+  // =========================================================================
+  // CARGO STACKS
+  // =========================================================================
   const cargoPlacements = [
-    { col: 30.2, row: 20.3, rotY: 0.2 },
-    { col: 37.4, row: 21.3, rotY: 1.4 },
-    { col: 33.4, row: 26.4, rotY: -0.4 },
-    { col: 37.5, row: 28.4, rotY: 0.8 },
-    { col: 29.4, row: 29.3, rotY: 0.1 },
-    { col: 3.5, row: 22.3, rotY: 1.9 },
-    { col: 9.4, row: 24.3, rotY: 0.5 },
-    { col: 2.4, row: 28.3, rotY: -0.7 },
-    { col: 9.6, row: 32.3, rotY: 0.4 },
-    { col: 18.4, row: 24.4, rotY: -1.1 },
-    { col: 24.2, row: 36.3, rotY: 0.6 },
-    { col: 30.4, row: 35.4, rotY: 1.2 },
+    { col: 22, row: 17, ox: 0.15, oz: 0.15, rotY: 0.2 },
+    { col: 37, row: 7, ox: -0.1, oz: 0.1, rotY: 0.1 },
+    { col: 3, row: 23, ox: -0.1, oz: 0.2, rotY: 1.9 },
+    { col: 35, row: 23, ox: 0, oz: 0.1, rotY: 0 },
+    { col: 40, row: 25, ox: 0, oz: -0.25, rotY: -0.25 },
+    { col: 39, row: 29, ox: 0.1, oz: 0.35, rotY: 0.35 },
+    { col: 39, row: 35, ox: 0.1, oz: 0.1, rotY: -0.15 },
+    { col: 7, row: 25, ox: -0.1, oz: 0.1, rotY: 0.6 },
+    { col: 11, row: 34, ox: 0.1, oz: -0.1, rotY: 0.4 },
+    { col: 4, row: 40, ox: -0.1, oz: 0.1, rotY: 1.1 },
+    { col: 25, row: 25, ox: 0, oz: 0.2, rotY: 0.2 },
+    { col: 35, row: 27, ox: 0.1, oz: 0, rotY: 0.7 },
+    { col: 32, row: 35, ox: -0.1, oz: 0.1, rotY: 0.3 },
   ];
   const bigCrateInst = new THREE.InstancedMesh(
     sharedGeo('cargo_big', () => new THREE.BoxGeometry(0.95, 0.82, 0.88)),
@@ -625,32 +772,32 @@ export function buildSpaceshipWorld(
   const childMat = new THREE.Matrix4();
   const tmpEuler = new THREE.Euler();
   const tmpQuat = new THREE.Quaternion();
-  const tmpPos = new THREE.Vector3();
   const unitScale = new THREE.Vector3(1, 1, 1);
 
   cargoPlacements.forEach((cs, idx) => {
     const w = cellToWorld(cs.col, cs.row);
     tmpEuler.set(0, cs.rotY, 0);
     tmpQuat.setFromEuler(tmpEuler);
-    parentMat.compose(tmpPos.set(w.x, 0, w.z), tmpQuat, unitScale);
+    parentMat.compose(new THREE.Vector3(w.x + (cs.ox ?? 0) * CELL_SIZE, 0, w.z + (cs.oz ?? 0) * CELL_SIZE), tmpQuat, unitScale);
 
-    // big crate
-    childMat.compose(tmpPos.set(-0.18, 0.41, 0), tmpQuat.set(0, 0, 0, 1), unitScale);
+    childMat.compose(new THREE.Vector3(-0.18, 0.41, 0), tmpQuat.set(0, 0, 0, 1), unitScale);
     bigCrateInst.setMatrixAt(idx, new THREE.Matrix4().multiplyMatrices(parentMat, childMat));
 
-    // stripe band
-    childMat.compose(tmpPos.set(-0.18, 0.62, 0), tmpQuat.set(0, 0, 0, 1), unitScale);
+    childMat.compose(new THREE.Vector3(-0.18, 0.62, 0), tmpQuat.set(0, 0, 0, 1), unitScale);
     bandInst.setMatrixAt(idx, new THREE.Matrix4().multiplyMatrices(parentMat, childMat));
 
-    // top crate
     tmpEuler.set(0, 0.28, 0);
     tmpQuat.setFromEuler(tmpEuler);
-    childMat.compose(tmpPos.set(-0.22, 1.06, 0.04), tmpQuat, unitScale);
+    childMat.compose(new THREE.Vector3(-0.22, 1.06, 0.04), tmpQuat, unitScale);
     topCrateInst.setMatrixAt(idx, new THREE.Matrix4().multiplyMatrices(parentMat, childMat));
 
-    // red barrel
-    childMat.compose(tmpPos.set(0.46, 0.39, 0.16), tmpQuat.set(0, 0, 0, 1), unitScale);
+    childMat.compose(new THREE.Vector3(0.46, 0.39, 0.16), tmpQuat.set(0, 0, 0, 1), unitScale);
     barrelInst.setMatrixAt(idx, new THREE.Matrix4().multiplyMatrices(parentMat, childMat));
+
+    addCollider(buckets, cs.col, cs.row, {
+      type: 'obb', x: w.x + (cs.ox ?? 0) * CELL_SIZE, z: w.z + (cs.oz ?? 0) * CELL_SIZE,
+      halfW: 0.6, halfD: 0.6, yaw: cs.rotY, maxY: 1.2,
+    });
   });
 
   [bigCrateInst, bandInst, topCrateInst, barrelInst].forEach((inst) => {
@@ -660,144 +807,83 @@ export function buildSpaceshipWorld(
     root.add(inst);
   });
 
-  // Security Armory Weapon Racks (Inside Vault cols 33..38, rows 1..5)
-  [
-    { col: 33.4, row: 2.2, rotY: Math.PI / 2 },
-    { col: 33.4, row: 5.4, rotY: Math.PI / 2 },
-    { col: 38.6, row: 3.5, rotY: -Math.PI / 2 },
-  ].forEach((wr) => {
-    const rack = createWeaponRackModel();
-    const w = cellToWorld(wr.col, wr.row);
-    rack.position.set(w.x, 0, w.z);
-    rack.rotation.y = wr.rotY;
-    freezeStaticTree(rack);
-    root.add(rack);
+  // =========================================================================
+  // REACTOR CORE TURBINE COLUMN
+  // =========================================================================
+  const reactorGroup = createReactorCoreModel();
+  const reactorPos = cellToWorld(REACTOR_CORE_CELL.col, REACTOR_CORE_CELL.row);
+  reactorGroup.position.set(reactorPos.x, 0, reactorPos.z);
+  root.add(reactorGroup);
+
+  addCollider(buckets, REACTOR_CORE_CELL.col, REACTOR_CORE_CELL.row, {
+    type: 'circle', x: reactorGroup.position.x, z: reactorGroup.position.z, r: 1.48, maxY: WALL_HEIGHT,
   });
 
-  // Crew & Armory Locker Banks
-  [
-    { col: 27.3, row: 11.2, rotY: Math.PI / 2 },
-    { col: 38.6, row: 12.2, rotY: -Math.PI / 2 },
-    { col: 31.2, row: 18.6, rotY: Math.PI },
-    { col: 14.3, row: 1.5, rotY: Math.PI / 2 },
-    { col: 24.7, row: 1.5, rotY: -Math.PI / 2 },
-    { col: 26.3, row: 1.5, rotY: Math.PI / 2 },
-    { col: 1.3, row: 11.2, rotY: Math.PI / 2 },
-    { col: 1.3, row: 34.8, rotY: Math.PI / 2 },
-    { col: 37.2, row: 32.3, rotY: Math.PI / 2 },
-  ].forEach((lk) => {
-    const locker = createLockerBankModel();
-    const w = cellToWorld(lk.col, lk.row);
-    locker.position.set(w.x, 0, w.z);
-    locker.rotation.y = lk.rotY;
-    freezeStaticTree(locker);
-    root.add(locker);
+  // =========================================================================
+  // BARREL CLUSTERS
+  // =========================================================================
+  const barrelPlacements = [
+    { col: 7, row: 25, ox: -0.1, oz: 0.1, scale: 0.6 },
+    { col: 11, row: 34, ox: 0.1, oz: -0.1, scale: 0.4 },
+    { col: 4, row: 40, ox: -0.1, oz: 0.1, scale: 1.1 },
+    { col: 25, row: 25, ox: 0, oz: 0.2, scale: 0.2 },
+    { col: 35, row: 27, ox: 0.1, oz: 0, scale: 0.7 },
+    { col: 32, row: 35, ox: -0.1, oz: 0.1, scale: 0.3 },
+  ];
+  const barrelGeo = sharedGeo('world_barrel', () => new THREE.CylinderGeometry(0.24, 0.24, 0.78, 8));
+  const barrelMat = mats.barrelRed;
+  barrelPlacements.forEach((bp) => {
+    const w = cellToWorld(bp.col, bp.row);
+    const barrel = new THREE.Mesh(barrelGeo, barrelMat);
+    barrel.position.set(w.x + bp.ox * CELL_SIZE, 0, w.z + bp.oz * CELL_SIZE);
+    barrel.scale.setScalar(bp.scale);
+    freezeStaticTree(barrel);
+    root.add(barrel);
+
+    addCollider(buckets, bp.col, bp.row, {
+      type: 'circle', x: barrel.position.x, z: barrel.position.z, r: 0.3, maxY: 0.8,
+    });
   });
 
-  // Wall Telemetry Monitors across all sectors
-  [
-    { col: 16, row: 11, ox: 0, oz: -0.45, rotY: 0, color: 0x38bdf8 },
-    { col: 23, row: 11, ox: 0, oz: -0.45, rotY: 0, color: 0x38bdf8 },
-    { col: 16, row: 16, ox: 0, oz: 0.45, rotY: Math.PI, color: 0x60a5fa },
-    { col: 23, row: 16, ox: 0, oz: 0.45, rotY: Math.PI, color: 0x60a5fa },
-    { col: 3, row: 10, ox: 0, oz: -0.45, rotY: 0, color: 0x2dd4bf },
-    { col: 9, row: 16, ox: 0.45, oz: 0, rotY: -Math.PI / 2, color: 0x2dd4bf },
-    { col: 3, row: 1, ox: 0, oz: -0.45, rotY: 0, color: 0x38bdf8 },
-    { col: 27, row: 5, ox: -0.45, oz: 0, rotY: Math.PI / 2, color: 0xf59e0b },
-    { col: 35, row: 1, ox: 0, oz: -0.45, rotY: 0, color: 0xef4444 },
-    { col: 31, row: 14, ox: 0, oz: -0.45, rotY: 0, color: 0x93c5fd },
-    { col: 5, row: 20, ox: 0, oz: -0.45, rotY: 0, color: 0xf97316 },
-    { col: 8, row: 32, ox: 0, oz: -0.45, rotY: 0, color: 0x22d3ee },
-    { col: 35, row: 32, ox: 0, oz: -0.45, rotY: 0, color: 0xef4444 },
-  ].forEach((wm, idx) => {
-    const mon = createWallMonitorModel(wm.color);
-    const w = cellToWorld(wm.col, wm.row);
-    mon.group.position.set(w.x + wm.ox * CELL_SIZE, 0, w.z + wm.oz * CELL_SIZE);
-    mon.group.rotation.y = wm.rotY;
-    freezeStaticTree(mon.group);
-    root.add(mon.group);
-    animatedScreenMats.push({ mat: mon.screenMat, phase: idx * 1.15 });
-  });
-
-  // Fire Extinguishers mounted near bulkheads
-  [
-    { col: 18, row: 12, ox: -0.46, oz: 0, rotY: Math.PI / 2 },
-    { col: 21, row: 12, ox: 0.46, oz: 0, rotY: -Math.PI / 2 },
-    { col: 5, row: 10, ox: 0, oz: -0.46, rotY: 0 },
-    { col: 6, row: 3, ox: 0.46, oz: 0, rotY: -Math.PI / 2 },
-    { col: 28, row: 7, ox: 0.46, oz: 0, rotY: -Math.PI / 2 },
-    { col: 31, row: 16, ox: 0, oz: 0.46, rotY: Math.PI },
-    { col: 4, row: 24, ox: 0, oz: 0.46, rotY: Math.PI },
-    { col: 11, row: 33, ox: 0.46, oz: 0, rotY: -Math.PI / 2 },
-    { col: 19, row: 26, ox: 0, oz: 0.46, rotY: Math.PI },
-    { col: 31, row: 25, ox: 0, oz: -0.46, rotY: 0 },
-    { col: 33, row: 32, ox: 0, oz: -0.46, rotY: 0 },
-  ].forEach((fe) => {
-    const ext = createFireExtinguisherModel();
-    const w = cellToWorld(fe.col, fe.row);
-    ext.position.set(w.x + fe.ox * CELL_SIZE, 0, w.z + fe.oz * CELL_SIZE);
-    ext.rotation.y = fe.rotY;
-    freezeStaticTree(ext);
-    root.add(ext);
-  });
-
-  // Lab & Engineering Carts
-  [
-    { col: 3.4, row: 11.4, rotY: 0.4, color: 0x2dd4bf },
-    { col: 11.4, row: 14.3, rotY: -0.3, color: 0x2dd4bf },
-    { col: 3.4, row: 3.8, rotY: 0.7, color: 0x38bdf8 },
-    { col: 11.2, row: 4.3, rotY: -0.5, color: 0x60a5fa },
-    { col: 22.3, row: 14.3, rotY: 1.2, color: 0x38bdf8 },
-    { col: 3.2, row: 24.4, rotY: 0.2, color: 0xf97316 },
-    { col: 2.3, row: 36.2, rotY: -0.4, color: 0x22d3ee },
-    { col: 16.3, row: 28.2, rotY: 0.5, color: 0xd97706 },
-  ].forEach((lc) => {
-    const cart = createLabCartModel(lc.color);
-    const w = cellToWorld(lc.col, lc.row);
-    cart.position.set(w.x, 0, w.z);
-    cart.rotation.y = lc.rotY;
-    freezeStaticTree(cart);
-    root.add(cart);
-  });
-
-  // Debris Clusters
-  [
-    { col: 16.4, row: 7.4, rotY: 0.5 },
-    { col: 22.6, row: 7.4, rotY: -0.8 },
-    { col: 7.4, row: 16.4, rotY: 1.1 },
-    { col: 31.4, row: 16.4, rotY: 0.3 },
-    { col: 7.6, row: 22.4, rotY: -0.4 },
-    { col: 18.6, row: 25.4, rotY: 0.9 },
-    { col: 24.6, row: 26.4, rotY: -0.6 },
-    { col: 31.4, row: 26.4, rotY: 0.2 },
-    { col: 12.4, row: 35.4, rotY: 1.5 },
-    { col: 22.6, row: 37.6, rotY: -1.1 },
-    { col: 29.4, row: 33.4, rotY: 0.7 },
-    { col: 37.4, row: 36.6, rotY: -0.3 },
-  ].forEach((db) => {
+  // =========================================================================
+  // DEBRIS CLUSTERS
+  // =========================================================================
+  const debrisPlacements = [
+    { col: 12, row: 8, ox: 0.1, oz: -0.1, rotY: 0.4 },
+    { col: 3, row: 27, ox: 0, oz: 0, rotY: 0.5 },
+    { col: 18, row: 23, ox: 0, oz: 0, rotY: 0.8 },
+    { col: 17, row: 34, ox: 0, oz: 0, rotY: 1.4 },
+  ];
+  debrisPlacements.forEach((db) => {
     const cluster = createDebrisClusterModel();
     const w = cellToWorld(db.col, db.row);
-    cluster.position.set(w.x, 0, w.z);
+    cluster.position.set(w.x + (db.ox ?? 0) * CELL_SIZE, 0, w.z + (db.oz ?? 0) * CELL_SIZE);
     cluster.rotation.y = db.rotY;
     freezeStaticTree(cluster);
     root.add(cluster);
+
+    addCollider(buckets, db.col, db.row, {
+      type: 'circle', x: cluster.position.x, z: cluster.position.z, r: 0.5, maxY: 0.6,
+    });
   });
 
-  // Instanced Deck Floor Grates (reduces draw calls vs 14x7 individual meshes)
+  // =========================================================================
+  // FLOOR GRATES
+  // =========================================================================
   const floorGrateSpecs = [
-    { col: 19, row: 12, color: 0x38bdf8 },
-    { col: 19, row: 17, color: 0x38bdf8 },
-    { col: 19, row: 7, color: 0x60a5fa },
+    { col: 21, row: 8, color: 0x38bdf8 },
+    { col: 21, row: 15, color: 0x38bdf8 },
+    { col: 21, row: 4, color: 0x60a5fa },
     { col: 5, row: 3, color: 0x2dd4bf },
     { col: 5, row: 14, color: 0x2dd4bf },
-    { col: 29, row: 4, color: 0xf59e0b },
-    { col: 36, row: 4, color: 0xef4444 },
-    { col: 33, row: 14, color: 0x93c5fd },
-    { col: 6, row: 24, color: 0xf97316 },
-    { col: 6, row: 32, color: 0x22d3ee },
-    { col: 19, row: 22, color: 0xd97706 },
-    { col: 19, row: 28, color: 0xd97706 },
-    { col: 33, row: 24, color: 0xf59e0b },
+    { col: 33, row: 4, color: 0xf59e0b },
+    { col: 40, row: 4, color: 0xef4444 },
+    { col: 37, row: 14, color: 0x93c5fd },
+    { col: 4, row: 24, color: 0xf97316 },
+    { col: 5, row: 32, color: 0x22d3ee },
+    { col: 21, row: 22, color: 0xd97706 },
+    { col: 21, row: 28, color: 0xd97706 },
+    { col: 37, row: 24, color: 0xf59e0b },
     { col: 34, row: 32, color: 0xef4444 },
   ];
   const grateRimInst = new THREE.InstancedMesh(
@@ -815,7 +901,6 @@ export function buildSpaceshipWorld(
     new THREE.MeshBasicMaterial({ color: 0xffffff }),
     floorGrateSpecs.length
   );
-  const tmpColor = new THREE.Color();
   floorGrateSpecs.forEach((fg, idx) => {
     const w = cellToWorld(fg.col, fg.row);
     dummy.position.set(w.x, 0.015, w.z);
@@ -843,7 +928,9 @@ export function buildSpaceshipWorld(
   });
   if (grateGlowInst.instanceColor) grateGlowInst.instanceColor.needsUpdate = true;
 
-  // Ambient Dust Motes (GPU transform oscillation — zero per-frame CPU buffer mutation!)
+  // =========================================================================
+  // AMBIENT DUST MOTES
+  // =========================================================================
   const dustCount = isSoftwareGl ? 140 : 320;
   const dustPositions = new Float32Array(dustCount * 3);
   for (let i = 0; i < dustCount; i++) {
@@ -865,7 +952,9 @@ export function buildSpaceshipWorld(
   );
   root.add(dustPoints);
 
-  // Rising Coolant Steam Plumes (only visible & updated on HIGH preset effectsLevel === 2)
+  // =========================================================================
+  // RISING COOLANT STEAM PLUMES
+  // =========================================================================
   const steamPlumes: SteamPlume[] = [
     { col: 5.5, row: 32.5 },
     { col: 2.5, row: 24.5 },
@@ -901,7 +990,9 @@ export function buildSpaceshipWorld(
     return { points, basePos: baseVec, phases };
   });
 
-  // 3 Physical Interactive Mission Stations (Reactor Electrical Panel, Central Ops Comms, SE Escape Repair)
+  // =========================================================================
+  // MISSION STATIONS
+  // =========================================================================
   const missionStations: MissionStationInstance[] = MISSION_STATION_SPECS.map((ms) => {
     const rig = createMissionStationModel(ms.missionId);
     const base = cellToWorld(ms.col, ms.row);
@@ -914,6 +1005,12 @@ export function buildSpaceshipWorld(
     rig.group.rotation.y = ms.rotY;
     freezeStaticTree(rig.group);
     root.add(rig.group);
+
+    addCollider(buckets, ms.col, ms.row, {
+      type: 'obb', x: pos.x, z: pos.z,
+      halfW: 0.5, halfD: 0.5, yaw: ms.rotY, maxY: 1.1,
+    });
+
     return {
       missionId: ms.missionId,
       rig,
@@ -922,13 +1019,14 @@ export function buildSpaceshipWorld(
     };
   });
 
-  // Locked Security Armory Door ('S' at row 4, col 32) + Security Override Terminal (27, 7)
+  // =========================================================================
+  // SECURITY ARMORY DOOR ('S' at col 35, row 6) + SECURITY OVERRIDE TERMINAL (col 30, row 5)
+  // =========================================================================
   const secDoorMat = new THREE.MeshStandardMaterial({
     color: 0x334155,
     roughness: 0.35,
     metalness: 0.85,
   });
-  // 'S' opens an E-W passage so align door thickness along X
   const securityDoorMesh = new THREE.Mesh(
     sharedGeo('sec_door_mesh', () => new THREE.BoxGeometry(0.38, WALL_HEIGHT, CELL_SIZE)),
     secDoorMat
@@ -968,7 +1066,14 @@ export function buildSpaceshipWorld(
   freezeStaticTree(terminalGroup);
   root.add(terminalGroup);
 
-  // Emergency Escape Airlock Blast Doors ('D' at row 34, cols 34..35)
+  addCollider(buckets, SECURITY_TERMINAL_CELL.col, SECURITY_TERMINAL_CELL.row, {
+    type: 'obb', x: securityTerminalPos.x, z: securityTerminalPos.z,
+    halfW: 0.55, halfD: 0.35, yaw: 0, maxY: 1.55,
+  });
+
+  // =========================================================================
+  // EMERGENCY ESCAPE BLAST DOORS ('D' at row 37, col 34 & 35)
+  // =========================================================================
   const exitLeftPos = cellToWorld(EXIT_DOOR_CELLS[0][1], EXIT_DOOR_CELLS[0][0]);
   const exitRightPos = cellToWorld(EXIT_DOOR_CELLS[1][1], EXIT_DOOR_CELLS[1][0]);
   const exitCenterX = (exitLeftPos.x + exitRightPos.x) * 0.5;
@@ -1037,7 +1142,9 @@ export function buildSpaceshipWorld(
   extractPad.matrixAutoUpdate = false;
   root.add(extractPad);
 
-  // 50 Searchable Drawer Cabinets distributed across all 10 sectors
+  // =========================================================================
+  // SEARCHABLE DRAWERS (52)
+  // =========================================================================
   const drawerPlacements = generateDrawerPlacements();
   const drawers: DrawerInstance[] = drawerPlacements.map((dp) => {
     const rig = createDrawerCabinetModel();
@@ -1050,6 +1157,11 @@ export function buildSpaceshipWorld(
     rig.group.position.copy(pos);
     rig.group.rotation.y = dp.rotY;
     root.add(rig.group);
+
+    addCollider(buckets, dp.col, dp.row, {
+      type: 'obb', x: pos.x, z: pos.z,
+      halfW: 0.5, halfD: 0.4, yaw: dp.rotY, maxY: 0.9,
+    });
 
     let lootMesh: THREE.Group | null = null;
     if (dp.loot) {
@@ -1070,7 +1182,9 @@ export function buildSpaceshipWorld(
     };
   });
 
-  // World Supplies + Instanced Support Crates (1 draw call for all 24 supply pedestals)
+  // =========================================================================
+  // WORLD SUPPLIES (26)
+  // =========================================================================
   const crateMat = new THREE.MeshStandardMaterial({ color: 0x1b222d, roughness: 0.7, metalness: 0.35 });
   const supplyCrateInst = new THREE.InstancedMesh(
     sharedGeo('ws_crate_pedestal', () => new THREE.BoxGeometry(0.62, 0.38, 0.52)),
@@ -1092,6 +1206,10 @@ export function buildSpaceshipWorld(
     dummy.updateMatrix();
     supplyCrateInst.setMatrixAt(idx, dummy.matrix);
 
+    addCollider(buckets, ws.col, ws.row, {
+      type: 'circle', x: pos.x, z: pos.z, r: 0.35, maxY: 0.7,
+    });
+
     const mesh = createSupplyPickupModel(ws.loot);
     mesh.position.copy(pos);
     root.add(mesh);
@@ -1110,8 +1228,9 @@ export function buildSpaceshipWorld(
   supplyCrateInst.matrixAutoUpdate = false;
   root.add(supplyCrateInst);
 
-  // Pooled Emergency PointLights + Instanced Emergency Light Fixture Strips (1 draw call!)
-  // Emissive fixture panels approximate ray-traced light glow (HIGH preset only).
+  // =========================================================================
+  // EMERGENCY LIGHTS (17)
+  // =========================================================================
   const fixtureInstMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     emissive: 0xffffff,
@@ -1190,6 +1309,7 @@ export function buildSpaceshipWorld(
     jupiterMesh,
     dustPoints,
     steamPlumes,
+    propColliders: buckets.flat(),
     setExitUnlocked: (unlocked: boolean) => {
       if (unlocked) {
         exitBeaconMat.color.setHex(0x10b981);
@@ -1380,10 +1500,6 @@ export function buildSpaceshipWorld(
       holoTable.holoCore.rotation.y = elapsed * 0.55;
       holoTable.holoCore.position.y = 1.24 + Math.sin(elapsed * 2.1) * 0.04;
 
-      reactorGroup.children.forEach((child, idx) => {
-        if (idx >= 3) child.rotation.z = elapsed * (0.4 + idx * 0.15);
-      });
-
       for (let i = 0; i < fanBlades.length; i++) {
         fanBlades[i].rotation.y += dt * (4.2 + (i % 3) * 1.1);
       }
@@ -1398,7 +1514,6 @@ export function buildSpaceshipWorld(
         }
       }
 
-      // Cheap transform-level dust drift (no per-frame GPU vertex buffer upload)
       if (effectsLevel >= 1 && dustPoints.visible) {
         dustPoints.position.y = Math.sin(elapsed * 0.42) * 0.14;
         dustPoints.rotation.y = Math.sin(elapsed * 0.08) * 0.03;

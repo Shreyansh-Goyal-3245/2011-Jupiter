@@ -317,7 +317,7 @@ export class JupiterGameEngine {
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
     this.menuCamera = new THREE.PerspectiveCamera(68, w / Math.max(1, h), 0.1, 190);
-    const bridgePos = cellToWorld(19.5, 4.0);
+    const bridgePos = cellToWorld(21.5, 4.0);
     this.menuCamera.position.set(bridgePos.x, 1.72, bridgePos.z);
 
     // Menu decorative Keys patrolling Central Ops Overlook
@@ -3106,7 +3106,7 @@ export class JupiterGameEngine {
 
     if (this.phase === 'menu') {
       this.elapsedSeconds += dt;
-      const bridgeCenter = cellToWorld(19.5, 4.0);
+      const bridgeCenter = cellToWorld(21.5, 4.0);
       this.menuCamera.position.x = bridgeCenter.x + Math.sin(this.elapsedSeconds * 0.22) * 2.2;
       this.menuCamera.position.z = bridgeCenter.z + Math.cos(this.elapsedSeconds * 0.16) * 1.4;
       this.menuCamera.lookAt(bridgeCenter.x + 1, 1.5, bridgeCenter.z - 22);
