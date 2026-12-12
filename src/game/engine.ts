@@ -417,9 +417,8 @@ export class JupiterGameEngine {
     (this.scene.background as THREE.Color).setHex(this.escapePhase ? 0x0b0204 : 0x020306);
     this.world.setEffectsLevel(this.settings.effectsLevel);
 
-    // Bloom post-processing (HIGH preset only) — makes flashlight, emergency lights,
-    // muzzle flashes & Jupiter glow beautifully for a "maximum atmosphere" look.
-    if (presetCfg.bloom) {
+    // Bloom post-processing (scaled by preset: LOW = off, MEDIUM = mild, HIGH = strong)
+    if (presetCfg.bloomStrength > 0) {
       this.setupBloomComposer(w, h, presetCfg);
     } else if (this.bloomComposer) {
       this.disposeBloomComposer();
@@ -433,9 +432,9 @@ export class JupiterGameEngine {
     this.renderPass = new RenderPass(this.scene, this.players.length ? this.players[0].camera : this.menuCamera);
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(w, h),
-      presetCfg.renderDistance > 80 ? 1.5 : 1.0, // strength
-      0.4,                                          // radius
-      0.85                                          // threshold
+      presetCfg.bloomStrength,   // strength
+      0.4,                       // radius
+      0.85                       // threshold
     );
     this.bloomComposer = new EffectComposer(this.renderer);
     this.bloomComposer.addPass(this.renderPass);

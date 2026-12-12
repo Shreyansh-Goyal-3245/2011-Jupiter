@@ -252,7 +252,7 @@ export interface GraphicsPresetConfig {
   maxLightsPerViewport: number;
   maxDpr: number;
   lodScale: number;
-  bloom: boolean; // post-processing glow pass (HIGH only)
+  bloomStrength: number; // 0 = off, higher = stronger glow (HIGH = most)
 }
 
 export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = {
@@ -269,7 +269,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     maxLightsPerViewport: 2,
     maxDpr: 1.0,
     lodScale: 0.6,
-    bloom: false,
+    bloomStrength: 0.0,
   },
   medium: {
     id: 'medium',
@@ -284,12 +284,12 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     maxLightsPerViewport: 4,
     maxDpr: 1.5,
     lodScale: 1.0,
-    bloom: false,
+    bloomStrength: 0.75,
   },
   high: {
     id: 'high',
     label: 'HIGH',
-    description: 'Maximum atmosphere, sharp shadows, bloom glow & atmospheric steam',
+    description: 'Maximum atmosphere, sharp shadows & strong bloom glow',
     resolutionScale: 1.0,
     shadows: true,
     shadowSize: 1024,
@@ -299,7 +299,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     maxLightsPerViewport: 8,
     maxDpr: 2.0,
     lodScale: 1.5,
-    bloom: true,
+    bloomStrength: 1.5,
   },
 };
 
