@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { AudioListenerPose, SpatialKeyPose, soundEngine } from './audio';
 import { DynamicInputManager, PLAYER_SLOT_COLORS, PlayerInputFrame } from './inputManager';
 import {
@@ -40,6 +43,7 @@ import {
   GameHudSnapshot,
   GamePhase,
   GameSettings,
+  GraphicsPresetConfig,
   INITIAL_FLASHLIGHT_CHARGE,
   INVENTORY_SLOT_COUNT,
   InputDeviceType,
@@ -182,6 +186,9 @@ export class JupiterGameEngine {
   private fog: THREE.FogExp2;
   private isSoftwareGl: boolean;
   private currentTextureScale: number;
+  private bloomComposer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private renderPass: RenderPass | null = null;
   private textures: ProceduralTextureSet;
   private world: SpaceshipWorld;
   private menuCamera: THREE.PerspectiveCamera;
@@ -366,6 +373,12 @@ export class JupiterGameEngine {
       : Math.max(0.5, Math.min(presetCfg.maxDpr, dpr * this.settings.resolutionScale));
     this.renderer.setPixelRatio(effectiveRatio);
 
+    // Re-apply draw size so the scaled pixelRatio actually shrinks the render target
+    // on low/medium presets (faster on old phones & laptops).
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h);
+
     if (Math.abs(presetCfg.textureScale - this.currentTextureScale) > 0.01) {
       this.currentTextureScale = presetCfg.textureScale;
       const oldTextures = this.textures;
@@ -403,6 +416,39 @@ export class JupiterGameEngine {
     this.fog.color.setHex(this.escapePhase ? 0x100305 : 0x020306);
     (this.scene.background as THREE.Color).setHex(this.escapePhase ? 0x0b0204 : 0x020306);
     this.world.setEffectsLevel(this.settings.effectsLevel);
+
+    // Bloom post-processing (HIGH preset only) — makes flashlight, emergency lights,
+    // muzzle flashes & Jupiter glow beautifully for a "maximum atmosphere" look.
+    if (presetCfg.bloom) {
+      this.setupBloomComposer(w, h, presetCfg);
+    } else if (this.bloomComposer) {
+      this.disposeBloomComposer();
+    }
+  }
+
+  private setupBloomComposer(w: number, h: number, presetCfg: GraphicsPresetConfig): void {
+    if (this.bloomComposer) {
+      this.disposeBloomComposer();
+    }
+    this.renderPass = new RenderPass(this.scene, this.players.length ? this.players[0].camera : this.menuCamera);
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(w, h),
+      presetCfg.renderDistance > 80 ? 1.5 : 1.0, // strength
+      0.4,                                          // radius
+      0.85                                          // threshold
+    );
+    this.bloomComposer = new EffectComposer(this.renderer);
+    this.bloomComposer.addPass(this.renderPass);
+    this.bloomComposer.addPass(this.bloomPass);
+  }
+
+  private disposeBloomComposer(): void {
+    if (this.bloomComposer) {
+      this.bloomComposer.dispose();
+      this.bloomComposer = null;
+    }
+    this.bloomPass = null;
+    this.renderPass = null;
   }
 
   public setLanCallbacks(cbs: LanEngineCallbacks): void {
@@ -462,6 +508,7 @@ export class JupiterGameEngine {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.renderer.setSize(w, h);
+    if (this.bloomComposer) this.bloomComposer.setSize(w, h);
     this.menuCamera.aspect = w / Math.max(1, h);
     this.menuCamera.updateProjectionMatrix();
     this.applyGraphicsSettings();
@@ -2497,7 +2544,12 @@ export class JupiterGameEngine {
       );
       this.renderer.setScissorTest(false);
       this.renderer.setViewport(0, 0, w, h);
-      this.renderer.render(this.scene, this.menuCamera);
+      if (this.bloomComposer) {
+        this.renderPass!.camera = this.menuCamera;
+        this.bloomComposer.render();
+      } else {
+        this.renderer.render(this.scene, this.menuCamera);
+      }
       return;
     }
 
@@ -2520,7 +2572,12 @@ export class JupiterGameEngine {
       );
       this.renderer.setScissorTest(false);
       this.renderer.setViewport(0, 0, w, h);
-      this.renderer.render(this.scene, localP.camera);
+      if (this.bloomComposer) {
+        this.renderPass!.camera = localP.camera;
+        this.bloomComposer.render();
+      } else {
+        this.renderer.render(this.scene, localP.camera);
+      }
       return;
     }
 
@@ -2552,7 +2609,12 @@ export class JupiterGameEngine {
 
       this.renderer.setViewport(vp.x, vp.y, vp.w, vp.h);
       this.renderer.setScissor(vp.x, vp.y, vp.w, vp.h);
-      this.renderer.render(this.scene, p.camera);
+      if (this.bloomComposer) {
+        this.renderPass!.camera = p.camera;
+        this.bloomComposer.render();
+      } else {
+        this.renderer.render(this.scene, p.camera);
+      }
     }
     this.renderer.setScissorTest(false);
   }
@@ -3160,6 +3222,7 @@ export class JupiterGameEngine {
       pt.mat.dispose();
     }
     this.renderer.dispose();
+    if (this.bloomComposer) this.disposeBloomComposer();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
     }
