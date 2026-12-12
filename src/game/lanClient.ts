@@ -60,6 +60,8 @@ class LanNetworkClient {
     error: null,
   };
 
+  private maxReconnectAttempts = 8;
+
   public getState(): LanLobbyState {
     return this.state;
   }
@@ -100,6 +102,20 @@ class LanNetworkClient {
     const cleanName = username.trim().slice(0, 18) || this.state.username;
     this.enabled = true;
 
+    // Cloudflare Pages / GitHub Pages / Netlify / Vercel are static hosts.
+    // They cannot run a WebSocket server. LAN multiplayer requires self-hosting
+    // server.ts on the same network. Fail fast with a clear message instead of
+    // an infinite "CONNECTING..." reconnect loop.
+    if (this.isStaticHosting()) {
+      this.setState({
+        connected: false,
+        reconnecting: false,
+        error:
+          'LAN multiplayer unavailable on this static deployment. Self-host server.ts on your network for LAN co-op.',
+      });
+      return;
+    }
+
     if (!this.lanInfoFetched) {
       this.lanInfoFetched = true;
       void this.refreshLanInfo();
@@ -117,6 +133,17 @@ class LanNetworkClient {
 
     this.state = { ...this.state, username: cleanName };
     this.openSocket();
+  }
+
+  private isStaticHosting(): boolean {
+    if (typeof window === 'undefined') return false;
+    const host = window.location.hostname;
+    return (
+      host.endsWith('.pages.dev') ||
+      host.endsWith('.github.io') ||
+      host.endsWith('.netlify.app') ||
+      host.endsWith('.vercel.app')
+    );
   }
 
   public disconnect(): void {
@@ -260,6 +287,19 @@ class LanNetworkClient {
       if (this.ws !== ws) return;
       this.ws = null;
       if (!this.enabled) return;
+
+      // Stop retrying after too many attempts — the LAN server is unreachable
+      // (not running, wrong network, or blocked). Show a clear error instead of
+      // an infinite reconnect loop.
+      if (this.reconnectAttempt >= this.maxReconnectAttempts) {
+        this.setState({
+          connected: false,
+          reconnecting: false,
+          error:
+            'Unable to reach LAN server. Make sure server.ts is running on this network and devices are on the same Wi-Fi.',
+        });
+        return;
+      }
 
       const delay = Math.min(5000, 700 + this.reconnectAttempt * 600);
       this.reconnectAttempt += 1;
