@@ -266,9 +266,10 @@ export class JupiterGameEngine {
       antialias: !this.isSoftwareGl && this.settings.graphicsPreset !== 'low',
       powerPreference: 'high-performance',
     });
+    const initPreset = GRAPHICS_PRESETS[this.settings.graphicsPreset] ?? GRAPHICS_PRESETS.medium;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.settings.brightness;
+    this.renderer.toneMappingExposure = this.settings.brightness * initPreset.toneExposure;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.setSize(
@@ -296,14 +297,14 @@ export class JupiterGameEngine {
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = initPreset.envMapIntensity;
     pmrem.dispose();
 
     // 5. Textures & New 40x40 10-Sector Ship World
     const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
-    const initPreset = GRAPHICS_PRESETS[this.settings.graphicsPreset] ?? GRAPHICS_PRESETS.medium;
     this.currentTextureScale = initPreset.textureScale;
     this.textures = createProceduralTextures(maxAniso, this.currentTextureScale);
-    this.world = buildSpaceshipWorld(this.textures, this.isSoftwareGl);
+    this.world = buildSpaceshipWorld(this.textures, this.isSoftwareGl, initPreset);
     this.scene.add(this.world.root);
 
     // 6. Pooled Particle Bursts (zero GC during gunfire & kills)
@@ -416,6 +417,12 @@ export class JupiterGameEngine {
     this.fog.color.setHex(this.escapePhase ? 0x100305 : 0x020306);
     (this.scene.background as THREE.Color).setHex(this.escapePhase ? 0x0b0204 : 0x020306);
     this.world.setEffectsLevel(this.settings.effectsLevel);
+
+    // Tone-mapping exposure & env reflection strength per preset (fixes over-brightness on HIGH)
+    this.renderer.toneMappingExposure = this.settings.brightness * presetCfg.toneExposure;
+    if (this.scene.environment) {
+      this.scene.environmentIntensity = presetCfg.envMapIntensity;
+    }
 
     // Bloom post-processing (scaled by preset: LOW = off, MEDIUM = mild, HIGH = strong)
     if (presetCfg.bloomStrength > 0) {

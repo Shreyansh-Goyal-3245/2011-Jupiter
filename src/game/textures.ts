@@ -3,9 +3,15 @@ import * as THREE from 'three';
 export interface ProceduralTextureSet {
   floorColor: THREE.CanvasTexture;
   floorRoughness: THREE.CanvasTexture;
+  floorNormal: THREE.CanvasTexture;
+  floorAO: THREE.CanvasTexture;
   wallColor: THREE.CanvasTexture;
   wallBump: THREE.CanvasTexture;
+  wallNormal: THREE.CanvasTexture;
+  wallAO: THREE.CanvasTexture;
   ceilingColor: THREE.CanvasTexture;
+  ceilingNormal: THREE.CanvasTexture;
+  ceilingAO: THREE.CanvasTexture;
   hazardColor: THREE.CanvasTexture;
   jupiterColor: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
@@ -21,6 +27,28 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
   return [canvas, ctx];
 }
 
+// Draw a simple normal map (RGB = XYZ normal) from a grayscale height image conceptually.
+// Here we paint normals directly: flat = (128,128,255), raised edges = shifted R/G.
+function normalFromEdges(ctx: CanvasRenderingContext2D, w: number, h: number, strength = 0.5): void {
+  const img = ctx.getImageData(0, 0, w, h);
+  const data = img.data;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const l = (y > 0 ? data[((y - 1) * w + x) * 4] : 128);
+      const r = (y < h - 1 ? data[((y + 1) * w + x) * 4] : 128);
+      const u = (x > 0 ? data[(y * w + (x - 1)) * 4] : 128);
+      const d = (x < w - 1 ? data[(y * w + (x + 1)) * 4] : 128);
+      const nx = 128 + ((u - d) / 255) * 127 * strength;
+      const ny = 128 + ((l - r) / 255) * 127 * strength;
+      data[i] = nx;
+      data[i + 1] = ny;
+      data[i + 2] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
 export function createProceduralTextures(
   maxAnisotropy: number,
   textureScale = 1.0
@@ -28,134 +56,199 @@ export function createProceduralTextures(
   const dynamicTextures: THREE.Texture[] = [];
   const sz = (base: number) => Math.max(64, Math.round(base * textureScale));
 
-  // 1. Gritty dark industrial deck grating floor (scaled per preset)
+  // =========================================================================
+  // 1. FLOOR — gritty dark industrial deck grating
+  // =========================================================================
   const floorRes = sz(512);
   const fScale = floorRes / 512;
   const [floorCanvas, fCtx] = makeCanvas(floorRes, floorRes);
   fCtx.save();
   fCtx.scale(fScale, fScale);
-  fCtx.fillStyle = '#141922';
+  fCtx.fillStyle = '#0f141c';
   fCtx.fillRect(0, 0, 512, 512);
 
-  fCtx.strokeStyle = '#090d12';
-  fCtx.lineWidth = 6;
-  fCtx.strokeRect(4, 4, 248, 248);
-  fCtx.strokeRect(260, 4, 248, 248);
-  fCtx.strokeRect(4, 260, 248, 248);
-  fCtx.strokeRect(260, 260, 248, 248);
+  fCtx.strokeStyle = '#06090d';
+  fCtx.lineWidth = 7;
+  fCtx.strokeRect(5, 5, 246, 246);
+  fCtx.strokeRect(261, 5, 246, 246);
+  fCtx.strokeRect(5, 261, 246, 246);
+  fCtx.strokeRect(261, 261, 246, 246);
 
   for (let gx = 0; gx < 2; gx++) {
     for (let gy = 0; gy < 2; gy++) {
-      const ox = gx * 256 + 22;
-      const oy = gy * 256 + 22;
-      fCtx.fillStyle = '#0b0f15';
-      for (let i = 0; i < 6; i++) {
-        fCtx.fillRect(ox + i * 35, oy, 20, 212);
-        fCtx.fillStyle = '#202937';
-        fCtx.fillRect(ox + i * 35 + 21, oy + 4, 5, 204);
-        fCtx.fillStyle = '#0b0f15';
+      const ox = gx * 256 + 24;
+      const oy = gy * 256 + 24;
+      fCtx.fillStyle = '#090e14';
+      for (let i = 0; i < 7; i++) {
+        fCtx.fillRect(ox + i * 34, oy, 18, 208);
+        fCtx.fillStyle = '#1c2430';
+        fCtx.fillRect(ox + i * 34 + 20, oy + 5, 4, 198);
+        fCtx.fillStyle = '#090e14';
       }
-      fCtx.fillStyle = '#334155';
+      fCtx.fillStyle = '#263345';
       [
-        [ox - 10, oy - 10],
-        [ox + 218, oy - 10],
-        [ox - 10, oy + 218],
-        [ox + 218, oy + 218],
+        [ox - 12, oy - 12],
+        [ox + 220, oy - 12],
+        [ox - 12, oy + 220],
+        [ox + 220, oy + 220],
       ].forEach(([rx, ry]) => {
         fCtx.beginPath();
-        fCtx.arc(rx, ry, 4, 0, Math.PI * 2);
+        fCtx.arc(rx, ry, 5, 0, Math.PI * 2);
         fCtx.fill();
       });
     }
   }
 
-  for (let i = 0; i < 650; i++) {
+  for (let i = 0; i > -1 && i < 900; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    const a = 0.04 + Math.random() * 0.09;
-    fCtx.fillStyle = Math.random() > 0.5 ? `rgba(0,0,0,${a})` : `rgba(155,175,205,${a * 0.65})`;
-    fCtx.fillRect(x, y, 2 + Math.random() * 6, 2 + Math.random() * 3);
+    const a = 0.03 + Math.random() * 0.11;
+    fCtx.fillStyle = Math.random() > 0.5 ? `rgba(0,0,0,${a})` : `rgba(140,160,190,${a * 0.6})`;
+    fCtx.fillRect(x, y, 1 + Math.random() * 5, 1 + Math.random() * 3);
   }
+
+  // Floor edge dirt gradient
+  const dirtGrad = fCtx.createRadialGradient(256, 256, 60, 256, 256, 260);
+  dirtGrad.addColorStop(0, 'rgba(0,0,0,0)');
+  dirtGrad.addColorStop(1, 'rgba(0,0,0,0.35)');
+  fCtx.fillStyle = dirtGrad;
+  fCtx.fillRect(0, 0, 512, 512);
   fCtx.restore();
 
   const floorColor = new THREE.CanvasTexture(floorCanvas);
   floorColor.colorSpace = THREE.SRGBColorSpace;
   floorColor.wrapS = THREE.RepeatWrapping;
   floorColor.wrapT = THREE.RepeatWrapping;
-  floorColor.repeat.set(34, 34);
+  floorColor.repeat.set(40, 40);
   floorColor.anisotropy = maxAnisotropy;
 
-  // Floor roughness map
+  // Floor roughness — grates shine, plates are dull
   const roughRes = sz(256);
   const rScale = roughRes / 256;
   const [floorRoughCanvas, frCtx] = makeCanvas(roughRes, roughRes);
   frCtx.save();
   frCtx.scale(rScale, rScale);
-  frCtx.fillStyle = '#7e7e7e';
+  frCtx.fillStyle = '#6e6e6e';
   frCtx.fillRect(0, 0, 256, 256);
-  frCtx.fillStyle = '#3c3c3c';
-  for (let i = 0; i < 6; i++) {
-    frCtx.fillRect(14 + i * 38, 14, 16, 228);
-  }
-  for (let i = 0; i < 18; i++) {
-    frCtx.fillStyle = i % 2 === 0 ? 'rgba(40,40,40,0.35)' : 'rgba(170,170,170,0.25)';
-    frCtx.beginPath();
-    frCtx.ellipse(
-      Math.random() * 256,
-      Math.random() * 256,
-      14 + Math.random() * 28,
-      10 + Math.random() * 20,
-      Math.random() * Math.PI,
-      0,
-      Math.PI * 2
-    );
-    frCtx.fill();
+  frCtx.fillStyle = '#2c2c2c';
+  for (let i = 0; i < 7; i++) {
+    frCtx.fillRect(14 + i * 35, 14, 14, 228);
   }
   frCtx.restore();
 
   const floorRoughness = new THREE.CanvasTexture(floorRoughCanvas);
   floorRoughness.wrapS = THREE.RepeatWrapping;
   floorRoughness.wrapT = THREE.RepeatWrapping;
-  floorRoughness.repeat.set(34, 34);
+  floorRoughness.repeat.set(40, 40);
 
-  // 2. Bulkhead wall panel texture (color + bump)
+  // Floor normal — grating bars raised
+  const [floorNormCanvas, fnCtx] = makeCanvas(floorRes, floorRes);
+  fnCtx.save();
+  fnCtx.scale(fScale, fScale);
+  fnCtx.fillStyle = '#8080ff'; // flat normal
+  fnCtx.fillRect(0, 0, 512, 512);
+  fnCtx.fillStyle = '#a080ff'; // raised bars
+  fnCtx.fillRect(5, 5, 246, 6);
+  fnCtx.fillRect(5, 245, 246, 6);
+  fnCtx.fillRect(5, 5, 6, 246);
+  fnCtx.fillRect(245, 5, 6, 246);
+  fnCtx.fillRect(261, 5, 246, 6);
+  fnCtx.fillRect(261, 245, 246, 6);
+  fnCtx.fillRect(261, 5, 6, 246);
+  fnCtx.fillRect(506, 5, 6, 246);
+  for (let gx = 0; gx < 2; gx++) {
+    for (let gy = 0; gy < 2; gy++) {
+      const ox = gx * 256 + 24;
+      const oy = gy * 256 + 24;
+      fnCtx.fillStyle = '#a080ff';
+      for (let i = 0; i < 7; i++) {
+        fnCtx.fillRect(ox + i * 34, oy, 18, 4);
+        fnCtx.fillRect(ox + i * 34, oy + 204, 18, 4);
+      }
+    }
+  }
+  fnCtx.restore();
+  normalFromEdges(fnCtx, floorRes, floorRes, 0.35);
+
+  const floorNormal = new THREE.CanvasTexture(floorNormCanvas);
+  floorNormal.wrapS = THREE.RepeatWrapping;
+  floorNormal.wrapT = THREE.RepeatWrapping;
+  floorNormal.repeat.set(40, 40);
+
+  // Floor ambient occlusion — dark between grates
+  const [floorAOCanvas, faCtx] = makeCanvas(floorRes, floorRes);
+  faCtx.save();
+  faCtx.scale(fScale, fScale);
+  faCtx.fillStyle = '#555555';
+  faCtx.fillRect(0, 0, 512, 512);
+  faCtx.fillStyle = '#2a2a2a';
+  for (let gx = 0; gx < 2; gx++) {
+    for (let gy = 0; gy < 2; gy++) {
+      const ox = gx * 256 + 24;
+      const oy = gy * 256 + 24;
+      faCtx.fillRect(ox, oy, 208, 24);
+      faCtx.fillRect(ox, oy + 224, 208, 24);
+      faCtx.fillRect(ox, oy, 24, 208);
+      faCtx.fillRect(ox + 184, oy, 24, 208);
+    }
+  }
+  faCtx.restore();
+
+  const floorAO = new THREE.CanvasTexture(floorAOCanvas);
+  floorAO.wrapS = THREE.RepeatWrapping;
+  floorAO.wrapT = THREE.RepeatWrapping;
+  floorAO.repeat.set(40, 40);
+
+  // =========================================================================
+  // 2. WALL — bulkhead panel with rivets & seams
+  // =========================================================================
   const wallRes = sz(512);
   const wScale = wallRes / 512;
   const [wallCanvas, wCtx] = makeCanvas(wallRes, wallRes);
   wCtx.save();
   wCtx.scale(wScale, wScale);
-  wCtx.fillStyle = '#1e2530';
+  wCtx.fillStyle = '#1a222e';
   wCtx.fillRect(0, 0, 512, 512);
 
-  wCtx.fillStyle = '#151b24';
-  wCtx.fillRect(22, 26, 214, 290);
-  wCtx.fillRect(276, 26, 214, 290);
+  wCtx.fillStyle = '#10161e';
+  wCtx.fillRect(24, 28, 212, 288);
+  wCtx.fillRect(276, 28, 212, 288);
 
-  wCtx.strokeStyle = '#303b4d';
-  wCtx.lineWidth = 3;
-  wCtx.strokeRect(22, 26, 214, 290);
-  wCtx.strokeRect(276, 26, 214, 290);
+  wCtx.strokeStyle = '#2c384a';
+  wCtx.lineWidth = 4;
+  wCtx.strokeRect(24, 28, 212, 288);
+  wCtx.strokeRect(276, 28, 212, 288);
 
-  wCtx.fillStyle = '#10141c';
-  wCtx.fillRect(0, 340, 512, 172);
-  wCtx.fillStyle = '#523b16';
-  wCtx.fillRect(0, 336, 512, 12);
+  wCtx.fillStyle = '#0d1218';
+  wCtx.fillRect(0, 356, 512, 156);
+  wCtx.fillStyle = '#4a3212';
+  wCtx.fillRect(0, 352, 512, 14);
 
-  wCtx.fillStyle = '#293241';
-  wCtx.fillRect(246, 0, 20, 512);
-  wCtx.fillStyle = 'rgba(186, 202, 224, 0.2)';
-  wCtx.font = 'bold 20px monospace';
-  wCtx.fillText('J-2011', 38, 62);
-  wCtx.fillText('DECK-04', 292, 62);
+  wCtx.fillStyle = '#242c38';
+  wCtx.fillRect(248, 0, 18, 512);
+  wCtx.fillStyle = 'rgba(170,185,205,0.18)';
+  wCtx.font = 'bold 22px monospace';
+  wCtx.fillText('J-2011', 40, 64);
+  wCtx.fillText('DECK-04', 296, 64);
 
-  for (let i = 0; i < 45; i++) {
+  // Rivets
+  wCtx.fillStyle = '#404f63';
+  for (let i = 0; i < 16; i++) {
+    const px = 40 + i * 27;
+    const py = 320;
+    wCtx.beginPath();
+    wCtx.arc(px, py, 4, 0, Math.PI * 2);
+    wCtx.fill();
+  }
+
+  for (let i = 0; i < 55; i++) {
     const sx = Math.random() * 512;
     const sy = Math.random() * 480;
-    const grad = wCtx.createLinearGradient(sx, sy, sx, sy + 64);
-    grad.addColorStop(0, 'rgba(0,0,0,0.28)');
+    const grad = wCtx.createLinearGradient(sx, sy, sx, sy + 72);
+    grad.addColorStop(0, 'rgba(0,0,0,0.3)');
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     wCtx.fillStyle = grad;
-    wCtx.fillRect(sx, sy, 3 + Math.random() * 5, 56);
+    wCtx.fillRect(sx, sy, 2 + Math.random() * 4, 60);
   }
   wCtx.restore();
 
@@ -170,32 +263,86 @@ export function createProceduralTextures(
   const [wallBumpCanvas, wbCtx] = makeCanvas(bumpRes, bumpRes);
   wbCtx.save();
   wbCtx.scale(bScale, bScale);
-  wbCtx.fillStyle = '#808080';
+  wbCtx.fillStyle = '#7f7f7f';
   wbCtx.fillRect(0, 0, 256, 256);
-  wbCtx.fillStyle = '#525252';
-  wbCtx.fillRect(11, 13, 107, 145);
-  wbCtx.fillRect(138, 13, 107, 145);
+  wbCtx.fillStyle = '#4a4a4a';
+  wbCtx.fillRect(12, 14, 106, 144);
+  wbCtx.fillRect(138, 14, 106, 144);
   wbCtx.fillStyle = '#b8b8b8';
-  wbCtx.fillRect(123, 0, 10, 256);
+  wbCtx.fillRect(124, 0, 8, 256);
   wbCtx.restore();
 
   const wallBump = new THREE.CanvasTexture(wallBumpCanvas);
   wallBump.wrapS = THREE.RepeatWrapping;
   wallBump.wrapT = THREE.RepeatWrapping;
 
-  // 3. Ceiling structural ribbing
+  // Wall normal — panel edges & rivets raised
+  const [wallNormCanvas, wnCtx] = makeCanvas(wallRes, wallRes);
+  wnCtx.save();
+  wnCtx.scale(wScale, wScale);
+  wnCtx.fillStyle = '#8080ff';
+  wnCtx.fillRect(0, 0, 512, 512);
+  wnCtx.fillStyle = '#a080ff';
+  wnCtx.fillRect(24, 28, 212, 6);
+  wnCtx.fillRect(24, 310, 212, 6);
+  wnCtx.fillRect(24, 28, 6, 288);
+  wnCtx.fillRect(230, 28, 6, 288);
+  wnCtx.fillRect(276, 28, 212, 6);
+  wnCtx.fillRect(276, 310, 212, 6);
+  wnCtx.fillRect(276, 28, 6, 288);
+  wnCtx.fillRect(482, 28, 6, 288);
+  // Rivet normals
+  wnCtx.fillStyle = '#c0a0ff';
+  for (let i = 0; i < 16; i++) {
+    const px = 40 + i * 27;
+    const py = 320;
+    wnCtx.beginPath();
+    wnCtx.arc(px, py, 6, 0, Math.PI * 2);
+    wnCtx.fill();
+  }
+  wnCtx.restore();
+  normalFromEdges(wnCtx, wallRes, wallRes, 0.45);
+
+  const wallNormal = new THREE.CanvasTexture(wallNormCanvas);
+  wallNormal.wrapS = THREE.RepeatWrapping;
+  wallNormal.wrapT = THREE.RepeatWrapping;
+
+  // Wall AO — dark seams between panels
+  const [wallAOCanvas, waCtx] = makeCanvas(wallRes, wallRes);
+  waCtx.save();
+  waCtx.scale(wScale, wScale);
+  waCtx.fillStyle = '#555555';
+  waCtx.fillRect(0, 0, 512, 512);
+  waCtx.fillStyle = '#222222';
+  waCtx.fillRect(24, 28, 212, 6);
+  waCtx.fillRect(24, 310, 212, 6);
+  waCtx.fillRect(24, 28, 6, 288);
+  waCtx.fillRect(230, 28, 6, 288);
+  waCtx.fillRect(276, 28, 212, 6);
+  waCtx.fillRect(276, 310, 212, 6);
+  waCtx.fillRect(276, 28, 6, 288);
+  waCtx.fillRect(482, 28, 6, 288);
+  waCtx.restore();
+
+  const wallAO = new THREE.CanvasTexture(wallAOCanvas);
+  wallAO.wrapS = THREE.RepeatWrapping;
+  wallAO.wrapT = THREE.RepeatWrapping;
+
+  // =========================================================================
+  // 3. CEILING — structural ribbing
+  // =========================================================================
   const ceilRes = sz(256);
   const cScale = ceilRes / 256;
   const [ceilCanvas, cCtx] = makeCanvas(ceilRes, ceilRes);
   cCtx.save();
   cCtx.scale(cScale, cScale);
-  cCtx.fillStyle = '#0c1016';
+  cCtx.fillStyle = '#0b0e14';
   cCtx.fillRect(0, 0, 256, 256);
-  cCtx.fillStyle = '#161c26';
-  for (let i = 0; i < 4; i++) {
-    cCtx.fillRect(0, i * 64 + 8, 256, 44);
+  cCtx.fillStyle = '#141a24';
+  for (let i = 0; i < 5; i++) {
+    cCtx.fillRect(0, i * 52 + 8, 256, 40);
   }
-  cCtx.fillStyle = '#070a0e';
+  cCtx.fillStyle = '#05070a';
   cCtx.fillRect(112, 0, 32, 256);
   cCtx.restore();
 
@@ -203,14 +350,51 @@ export function createProceduralTextures(
   ceilingColor.colorSpace = THREE.SRGBColorSpace;
   ceilingColor.wrapS = THREE.RepeatWrapping;
   ceilingColor.wrapT = THREE.RepeatWrapping;
-  ceilingColor.repeat.set(32, 32);
+  ceilingColor.repeat.set(40, 40);
   ceilingColor.anisotropy = maxAnisotropy;
 
-  // 4. Hazard stripe trim
+  // Ceiling normal — ribs raised
+  const [ceilNormCanvas, cnCtx] = makeCanvas(ceilRes, ceilRes);
+  cnCtx.save();
+  cnCtx.scale(cScale, cScale);
+  cnCtx.fillStyle = '#8080ff';
+  cnCtx.fillRect(0, 0, 256, 256);
+  cnCtx.fillStyle = '#a080ff';
+  for (let i = 0; i < 5; i++) {
+    cnCtx.fillRect(0, i * 52 + 8, 256, 5);
+  }
+  cnCtx.restore();
+  normalFromEdges(cnCtx, ceilRes, ceilRes, 0.3);
+
+  const ceilingNormal = new THREE.CanvasTexture(ceilNormCanvas);
+  ceilingNormal.wrapS = THREE.RepeatWrapping;
+  ceilingNormal.wrapT = THREE.RepeatWrapping;
+  ceilingNormal.repeat.set(40, 40);
+
+  // Ceiling AO
+  const [ceilAOCanvas, caCtx] = makeCanvas(ceilRes, ceilRes);
+  caCtx.save();
+  caCtx.scale(cScale, cScale);
+  caCtx.fillStyle = '#555555';
+  caCtx.fillRect(0, 0, 256, 256);
+  caCtx.fillStyle = '#222222';
+  for (let i = 0; i < 5; i++) {
+    caCtx.fillRect(0, i * 52 + 8, 256, 5);
+  }
+  caCtx.restore();
+
+  const ceilingAO = new THREE.CanvasTexture(ceilAOCanvas);
+  ceilingAO.wrapS = THREE.RepeatWrapping;
+  ceilingAO.wrapT = THREE.RepeatWrapping;
+  ceilingAO.repeat.set(40, 40);
+
+  // =========================================================================
+  // 4. HAZARD stripe trim
+  // =========================================================================
   const [hazCanvas, hCtx] = makeCanvas(256, 64);
-  hCtx.fillStyle = '#181a1f';
+  hCtx.fillStyle = '#14161b';
   hCtx.fillRect(0, 0, 256, 64);
-  hCtx.fillStyle = '#c58b1f';
+  hCtx.fillStyle = '#b0731a';
   for (let x = -64; x < 320; x += 48) {
     hCtx.beginPath();
     hCtx.moveTo(x, 64);
@@ -224,24 +408,26 @@ export function createProceduralTextures(
   hazardColor.colorSpace = THREE.SRGBColorSpace;
   hazardColor.wrapS = THREE.RepeatWrapping;
   hazardColor.wrapT = THREE.RepeatWrapping;
-  hazardColor.repeat.set(4, 1);
+  hazardColor.repeat.set(6, 1);
 
-  // 5. Jupiter gas giant texture
+  // =========================================================================
+  // 5. Jupiter gas giant
+  // =========================================================================
   const jupW = sz(512);
   const jupH = sz(256);
   const [jupCanvas, jCtx] = makeCanvas(jupW, jupH);
   jCtx.save();
   jCtx.scale(jupW / 512, jupH / 256);
   const bandColors = [
-    '#5e4332',
-    '#b58d6b',
-    '#d9c1a3',
-    '#8f6043',
-    '#c8a17e',
-    '#4d3629',
-    '#cbb195',
-    '#9d6240',
-    '#73523d',
+    '#4a3225',
+    '#8f6a4f',
+    '#c2a584',
+    '#6f4832',
+    '#9e7250',
+    '#3d2820',
+    '#a58468',
+    '#7d4d33',
+    '#5b3a29',
   ];
   for (let y = 0; y < 256; y++) {
     const t = y / 256;
@@ -249,34 +435,38 @@ export function createProceduralTextures(
     jCtx.fillStyle = bandColors[idx];
     jCtx.fillRect(0, y, 512, 1);
   }
-  for (let i = 0; i < 160; i++) {
-    jCtx.fillStyle = i % 2 === 0 ? 'rgba(235,205,170,0.16)' : 'rgba(60,35,22,0.18)';
+  for (let i = 0; i < 200; i++) {
+    jCtx.fillStyle = i % 2 === 0 ? 'rgba(220,190,150,0.14)' : 'rgba(50,28,18,0.16)';
     const bx = Math.random() * 512;
     const by = Math.random() * 256;
     jCtx.beginPath();
-    jCtx.ellipse(bx, by, 35 + Math.random() * 65, 3 + Math.random() * 6, 0, 0, Math.PI * 2);
+    jCtx.ellipse(bx, by, 40 + Math.random() * 70, 3 + Math.random() * 7, 0, 0, Math.PI * 2);
     jCtx.fill();
   }
-  jCtx.fillStyle = 'rgba(175, 68, 42, 0.85)';
+  jCtx.fillStyle = 'rgba(160, 60, 38, 0.9)';
   jCtx.beginPath();
-  jCtx.ellipse(310, 162, 34, 18, -0.08, 0, Math.PI * 2);
+  jCtx.ellipse(320, 170, 40, 22, -0.1, 0, Math.PI * 2);
   jCtx.fill();
   jCtx.restore();
 
   const jupiterColor = new THREE.CanvasTexture(jupCanvas);
   jupiterColor.colorSpace = THREE.SRGBColorSpace;
 
+  // =========================================================================
   // 6. Soft radial contact shadow
+  // =========================================================================
   const [shCanvas, sCtx] = makeCanvas(128, 128);
-  const rad = sCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
-  rad.addColorStop(0, 'rgba(0,0,0,0.85)');
-  rad.addColorStop(0.55, 'rgba(0,0,0,0.35)');
+  const rad = sCtx.createRadialGradient(64, 64, 3, 64, 64, 60);
+  rad.addColorStop(0, 'rgba(0,0,0,0.9)');
+  rad.addColorStop(0.5, 'rgba(0,0,0,0.4)');
   rad.addColorStop(1, 'rgba(0,0,0,0)');
   sCtx.fillStyle = rad;
   sCtx.fillRect(0, 0, 128, 128);
   const contactShadow = new THREE.CanvasTexture(shCanvas);
 
-  // 7. Industrial stencil bulkhead signage (A-1, A-2, B-1, B-2, etc.) matching visual reference
+  // =========================================================================
+  // 7. Sector signage
+  // =========================================================================
   const createSectorSignTexture = (
     code: string,
     subtitle: string,
@@ -287,28 +477,28 @@ export function createProceduralTextures(
     const [canvas, ctx] = makeCanvas(signW, signH);
     ctx.save();
     ctx.scale(signW / 512, signH / 224);
-    ctx.fillStyle = '#131820';
+    ctx.fillStyle = '#10141c';
     ctx.fillRect(0, 0, 512, 224);
 
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 8;
-    ctx.strokeRect(8, 8, 496, 208);
+    ctx.strokeStyle = '#2a3a4d';
+    ctx.lineWidth = 9;
+    ctx.strokeRect(10, 10, 492, 204);
 
     ctx.fillStyle = accentHex;
-    ctx.fillRect(16, 16, 14, 192);
+    ctx.fillRect(18, 18, 14, 188);
 
     ctx.fillStyle = '#cbd5e1';
-    ctx.font = '900 108px monospace';
+    ctx.font = '900 112px monospace';
     ctx.textBaseline = 'middle';
-    ctx.fillText(code, 48, 96);
+    ctx.fillText(code, 50, 98);
 
     ctx.fillStyle = accentHex;
-    ctx.font = 'bold 26px monospace';
-    ctx.fillText(subtitle, 50, 176);
+    ctx.font = 'bold 28px monospace';
+    ctx.fillText(subtitle, 52, 180);
 
-    for (let i = 0; i < 36; i++) {
-      ctx.fillStyle = 'rgba(10,12,16,0.26)';
-      ctx.fillRect(Math.random() * 512, Math.random() * 224, 6 + Math.random() * 28, 3);
+    for (let i = 0; i < 40; i++) {
+      ctx.fillStyle = 'rgba(8,10,14,0.28)';
+      ctx.fillRect(Math.random() * 512, Math.random() * 224, 7 + Math.random() * 30, 3);
     }
     ctx.restore();
 
@@ -322,9 +512,15 @@ export function createProceduralTextures(
   return {
     floorColor,
     floorRoughness,
+    floorNormal,
+    floorAO,
     wallColor,
     wallBump,
+    wallNormal,
+    wallAO,
     ceilingColor,
+    ceilingNormal,
+    ceilingAO,
     hazardColor,
     jupiterColor,
     contactShadow,
@@ -332,9 +528,15 @@ export function createProceduralTextures(
     dispose: () => {
       floorColor.dispose();
       floorRoughness.dispose();
+      floorNormal.dispose();
+      floorAO.dispose();
       wallColor.dispose();
       wallBump.dispose();
+      wallNormal.dispose();
+      wallAO.dispose();
       ceilingColor.dispose();
+      ceilingNormal.dispose();
+      ceilingAO.dispose();
       hazardColor.dispose();
       jupiterColor.dispose();
       contactShadow.dispose();

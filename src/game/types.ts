@@ -253,6 +253,8 @@ export interface GraphicsPresetConfig {
   maxDpr: number;
   lodScale: number;
   bloomStrength: number; // 0 = off, higher = stronger glow (HIGH = most)
+  envMapIntensity: number; // environment reflection strength
+  toneExposure: number; // tone-mapping exposure (fixes over-brightness on HIGH)
 }
 
 export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = {
@@ -270,6 +272,8 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     maxDpr: 1.0,
     lodScale: 0.6,
     bloomStrength: 0.0,
+    envMapIntensity: 0.85,
+    toneExposure: 0.9,
   },
   medium: {
     id: 'medium',
@@ -284,7 +288,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     maxLightsPerViewport: 4,
     maxDpr: 1.5,
     lodScale: 1.0,
-    bloomStrength: 0.75,
+    bloomStrength: 0.55,
+    envMapIntensity: 1.0,
+    toneExposure: 0.95,
   },
   high: {
     id: 'high',
@@ -299,7 +305,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     maxLightsPerViewport: 8,
     maxDpr: 2.0,
     lodScale: 1.5,
-    bloomStrength: 1.5,
+    bloomStrength: 0.85,
+    envMapIntensity: 1.15,
+    toneExposure: 1.0,
   },
 };
 

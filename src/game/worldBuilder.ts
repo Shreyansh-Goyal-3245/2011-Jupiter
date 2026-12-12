@@ -42,7 +42,7 @@ import {
   sharedGeo,
 } from './models';
 import { ProceduralTextureSet } from './textures';
-import { MissionId, SupplyType } from './types';
+import { GraphicsPresetConfig, MissionId, SupplyType } from './types';
 
 export interface DrawerInstance {
   id: string;
@@ -144,7 +144,8 @@ function freezeStaticTree(obj: THREE.Object3D): void {
 
 export function buildSpaceshipWorld(
   textures: ProceduralTextureSet,
-  isSoftwareGl: boolean
+  isSoftwareGl: boolean,
+  preset: GraphicsPresetConfig
 ): SpaceshipWorld {
   const root = new THREE.Group();
   const wallMeshes: THREE.Object3D[] = [];
@@ -154,11 +155,17 @@ export function buildSpaceshipWorld(
   const shipDepth = GRID_ROWS * CELL_SIZE;
 
   // Floor & Ceiling
+  const isLow = preset.id === 'low';
   const floorMat = new THREE.MeshStandardMaterial({
     map: textures.floorColor,
     roughnessMap: textures.floorRoughness,
-    roughness: 0.62,
-    metalness: 0.64,
+    normalMap: isLow ? null : textures.floorNormal,
+    normalScale: isLow ? undefined : new THREE.Vector2(0.85, 0.85),
+    aoMap: isLow ? null : textures.floorAO,
+    aoMapIntensity: isLow ? 0 : 0.85,
+    roughness: isLow ? 0.7 : 0.62,
+    metalness: isLow ? 0.5 : 0.64,
+    envMapIntensity: preset.envMapIntensity,
   });
   const floor = new THREE.Mesh(
     sharedGeo('world_floor_plane', () => new THREE.PlaneGeometry(shipWidth, shipDepth)),
@@ -172,8 +179,13 @@ export function buildSpaceshipWorld(
 
   const ceilMat = new THREE.MeshStandardMaterial({
     map: textures.ceilingColor,
-    roughness: 0.84,
-    metalness: 0.38,
+    normalMap: isLow ? null : textures.ceilingNormal,
+    normalScale: isLow ? undefined : new THREE.Vector2(0.6, 0.6),
+    aoMap: isLow ? null : textures.ceilingAO,
+    aoMapIntensity: isLow ? 0 : 0.7,
+    roughness: isLow ? 0.9 : 0.84,
+    metalness: isLow ? 0.2 : 0.38,
+    envMapIntensity: preset.envMapIntensity,
   });
   const ceiling = new THREE.Mesh(
     sharedGeo('world_ceil_plane', () => new THREE.PlaneGeometry(shipWidth, shipDepth)),
@@ -190,9 +202,14 @@ export function buildSpaceshipWorld(
   const wallMat = new THREE.MeshStandardMaterial({
     map: textures.wallColor,
     bumpMap: textures.wallBump,
-    bumpScale: 0.04,
-    roughness: 0.6,
-    metalness: 0.48,
+    bumpScale: isLow ? 0 : 0.04,
+    normalMap: isLow ? null : textures.wallNormal,
+    normalScale: isLow ? undefined : new THREE.Vector2(0.85, 0.85),
+    aoMap: isLow ? null : textures.wallAO,
+    aoMapIntensity: isLow ? 0 : 0.75,
+    roughness: isLow ? 0.72 : 0.6,
+    metalness: isLow ? 0.3 : 0.48,
+    envMapIntensity: preset.envMapIntensity,
   });
 
   const wallCells: { x: number; z: number }[] = [];
@@ -1094,6 +1111,21 @@ export function buildSpaceshipWorld(
   root.add(supplyCrateInst);
 
   // Pooled Emergency PointLights + Instanced Emergency Light Fixture Strips (1 draw call!)
+  // Emissive fixture panels approximate ray-traced light glow (HIGH preset only).
+  const fixtureInstMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0xffffff,
+    emissiveIntensity: preset.id === 'high' ? 2.5 : preset.id === 'medium' ? 1.0 : 0.0,
+    roughness: 0.25,
+    metalness: 0.15,
+    envMapIntensity: preset.envMapIntensity,
+  });
+  const fixtureInst = new THREE.InstancedMesh(
+    sharedGeo('emerg_fixture_bar', () => new THREE.BoxGeometry(0.6, 0.08, 0.2)),
+    fixtureInstMat,
+    EMERGENCY_LIGHTS.length
+  );
+
   const pooledLights: THREE.PointLight[] = [];
   for (let i = 0; i < POOL_LIGHT_COUNT; i++) {
     const pl = new THREE.PointLight(0xffffff, 0, 12, 2.0);
@@ -1102,13 +1134,6 @@ export function buildSpaceshipWorld(
   }
   const pooledSparkLight = new THREE.PointLight(0x93c5fd, 0, 6.0, 2.0);
   root.add(pooledSparkLight);
-
-  const fixtureInstMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const fixtureInst = new THREE.InstancedMesh(
-    sharedGeo('emerg_fixture_bar', () => new THREE.BoxGeometry(0.6, 0.08, 0.2)),
-    fixtureInstMat,
-    EMERGENCY_LIGHTS.length
-  );
 
   const fixtureSpecs: EmergencyFixtureSpec[] = EMERGENCY_LIGHTS.map((lp, idx) => {
     const pos = cellToWorld(lp.col, lp.row);
@@ -1231,6 +1256,7 @@ export function buildSpaceshipWorld(
       }
       distScratch.sort((a, b) => a.distSq - b.distSq);
 
+      const lightMult = preset.id === 'high' ? 1.4 : preset.id === 'medium' ? 1.1 : 0.8;
       const alarmPulse = 0.55 + Math.sin(elapsed * 5.2) * 0.45;
       for (let slot = 0; slot < POOL_LIGHT_COUNT; slot++) {
         const pl = pooledLights[slot];
@@ -1240,10 +1266,10 @@ export function buildSpaceshipWorld(
           pl.distance = spec.distance;
           if (escapePhase && distScratch[slot].idx % 2 === 0) {
             pl.color.setHex(0xdc2626);
-            pl.intensity = spec.curIntensity * (0.95 + alarmPulse * 0.75);
+            pl.intensity = spec.curIntensity * (0.95 + alarmPulse * 0.75) * lightMult;
           } else {
             pl.color.setHex(spec.baseColor);
-            pl.intensity = spec.curIntensity;
+            pl.intensity = spec.curIntensity * lightMult;
           }
         } else {
           pl.intensity = 0;

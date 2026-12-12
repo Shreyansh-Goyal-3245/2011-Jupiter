@@ -676,27 +676,54 @@ export function createEscapeKeyViewmodel(): THREE.Group {
   const m = getSharedMaterials();
   const group = new THREE.Group();
   const bow = new THREE.Mesh(
-    sharedGeo('vm_ekey_bow', () => new THREE.TorusGeometry(0.065, 0.018, 6, 14)),
+    sharedGeo('vm_ekey_bow', () => new THREE.TorusGeometry(0.085, 0.024, 10, 24)),
     m.goldKey
   );
-  bow.position.set(0, 0, 0.04);
+  bow.position.set(0, 0, 0.05);
+  const bowInner = new THREE.Mesh(
+    sharedGeo('vm_ekey_bow_inner', () => new THREE.TorusGeometry(0.055, 0.014, 8, 16)),
+    m.polymer
+  );
+  bowInner.position.set(0, 0, 0.05);
   const shaft = new THREE.Mesh(
-    sharedGeo('vm_ekey_shaft', () => new THREE.CylinderGeometry(0.016, 0.014, 0.18, 8)),
+    sharedGeo('vm_ekey_shaft', () => new THREE.CylinderGeometry(0.024, 0.018, 0.26, 12)),
     m.goldKey
   );
   shaft.rotation.x = Math.PI / 2;
-  shaft.position.set(0, 0, -0.09);
+  shaft.position.set(0, 0, -0.13);
+  const collar1 = new THREE.Mesh(
+    sharedGeo('vm_ekey_collar1', () => new THREE.TorusGeometry(0.026, 0.008, 6, 12)),
+    m.whitePlastic
+  );
+  collar1.rotation.x = Math.PI / 2;
+  collar1.position.set(0, 0, -0.16);
+  const collar2 = new THREE.Mesh(
+    sharedGeo('vm_ekey_collar2', () => new THREE.TorusGeometry(0.026, 0.008, 6, 12)),
+    m.whitePlastic
+  );
+  collar2.rotation.x = Math.PI / 2;
+  collar2.position.set(0, 0, -0.19);
   const tooth1 = new THREE.Mesh(
-    sharedGeo('vm_ekey_t1', () => new THREE.BoxGeometry(0.048, 0.016, 0.024)),
+    sharedGeo('vm_ekey_t1', () => new THREE.BoxGeometry(0.07, 0.022, 0.032)),
     m.goldKeyGlow
   );
-  tooth1.position.set(0.028, 0, -0.14);
+  tooth1.position.set(0.042, 0, -0.21);
   const tooth2 = new THREE.Mesh(
-    sharedGeo('vm_ekey_t2', () => new THREE.BoxGeometry(0.036, 0.016, 0.022)),
+    sharedGeo('vm_ekey_t2', () => new THREE.BoxGeometry(0.058, 0.02, 0.03)),
     m.goldKeyGlow
   );
-  tooth2.position.set(0.022, 0, -0.1);
-  group.add(bow, shaft, tooth1, tooth2);
+  tooth2.position.set(0.034, 0, -0.165);
+  const tooth3 = new THREE.Mesh(
+    sharedGeo('vm_ekey_t3', () => new THREE.BoxGeometry(0.046, 0.018, 0.028)),
+    m.goldKeyGlow
+  );
+  tooth3.position.set(0.026, 0, -0.12);
+  const coreGem = new THREE.Mesh(
+    sharedGeo('vm_ekey_gem', () => new THREE.SphereGeometry(0.05, 10, 8)),
+    m.goldKeyGlow
+  );
+  coreGem.position.set(0, 0.02, 0.05);
+  group.add(bow, bowInner, shaft, collar1, collar2, tooth1, tooth2, tooth3, coreGem);
   group.rotation.x = 0.18;
   group.rotation.y = -0.25;
   return group;
