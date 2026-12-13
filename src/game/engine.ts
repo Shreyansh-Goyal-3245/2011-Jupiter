@@ -3100,6 +3100,26 @@ export class JupiterGameEngine {
     const devType = this.getSlotDeviceType(0);
     const hintKey = getControlHintsForDevice(devType, this.settings.keybinds).interact;
 
+    const downedMate = this.findNearestDownedTeammate(p, 2.5);
+    if (downedMate) {
+      const selected = p.slots[p.activeSlot];
+      if (selected && (selected.type === 'medkit' || selected.type === 'bandage')) {
+        const revHp =
+          selected.type === 'medkit'
+            ? SUPPLY_VALUES.MEDKIT_REVIVE
+            : SUPPLY_VALUES.BANDAGE_REVIVE;
+        p.prompt = `[${hintKey}] REVIVE ${downedMate.label} (${SUPPLY_META[selected.type].label} +${revHp} HP)`;
+        if (interactPressed) {
+          this.lanCallbacks.onClientAction?.({ type: 'interact', slotIndex: p.id });
+        }
+        return;
+      }
+      const ownsMed = p.slots.some((s) => s?.type === 'medkit' || s?.type === 'bandage');
+      p.prompt = ownsMed
+        ? `SELECT BANDAGE OR MEDKIT TO REVIVE ${downedMate.label}`
+        : `${downedMate.label} DOWNED — NEED BANDAGE OR MEDKIT`;
+    }
+
     for (const ms of this.world.missionStations) {
       if (Math.hypot(ms.position.x - p.x, ms.position.z - p.z) < 2.5) {
         const def = MISSION_SEQUENCE.find((m) => m.id === ms.missionId)!;
@@ -3139,6 +3159,30 @@ export class JupiterGameEngine {
         else p.prompt = 'DRAWER ALREADY SEARCHED (EMPTY)';
         return;
       }
+    }
+
+    const doorPos = cellToWorld(EXIT_DOOR_CENTER_CELL.col, EXIT_DOOR_CENTER_CELL.row);
+    const doorDist = Math.hypot(doorPos.x - p.x, doorPos.z - p.z);
+    if (!this.exitUnlocked && doorDist < 4.5) {
+      if (!this.escapePhase) {
+        const curMission = MISSION_SEQUENCE[this.currentMissionIdx]?.shortTitle ?? 'MISSIONS';
+        p.prompt = `AIRLOCK SEALED — COMPLETE ${curMission}`;
+      } else {
+        const hasKey = p.slots.some((s) => s?.type === 'escape_key');
+        const rem = Math.max(0, this.keysRequired - this.keysDefeated);
+        if (!hasKey) {
+          const crewHasKey = this.players.some((pl) => pl.slots.some((s) => s?.type === 'escape_key'));
+          p.prompt = crewHasKey
+            ? `WAIT FOR ESCAPE KEY CARRIER${rem > 0 ? ` (${rem} KEYS LEFT)` : ''}`
+            : 'AIRLOCK LOCKED — FIND THE ESCAPE KEY';
+        } else if (rem > 0) {
+          p.prompt = `DEFEAT ${rem} MORE KEY${rem === 1 ? '' : 'S'} TO UNLOCK AIRLOCK`;
+        } else {
+          p.prompt = `[${hintKey}] USE ESCAPE KEY TO UNLOCK AIRLOCK`;
+        }
+      }
+    } else if (this.exitUnlocked && doorDist < 4.8 && !isExitZone(p.x, p.z)) {
+      p.prompt = 'AIRLOCK OPEN — ENTER EXTRACTION BAY';
     }
   }
 
@@ -3388,6 +3432,9 @@ export class JupiterGameEngine {
   public applyNetMatchState(state: NetMatchState): void {
     if (this.lanMode !== 'client') return;
 
+    if (typeof state.elapsedSeconds === 'number') {
+      this.elapsedSeconds = state.elapsedSeconds;
+    }
     this.keysDefeated = state.keysDefeated;
     this.keysRequired = state.keysRequired;
     if (this.securityUnlocked !== state.securityUnlocked) {
@@ -3490,6 +3537,9 @@ export class JupiterGameEngine {
         pl.remoteTargetPitch = np.pitch;
         pl.flashlightOn = np.flashlightOn;
         pl.weapon = np.weapon;
+        if (typeof np.activeSlot === 'number') {
+          pl.activeSlot = np.activeSlot;
+        }
       }
     }
 
@@ -3718,7 +3768,10 @@ export class JupiterGameEngine {
       this.fpsAccumFrames = 0;
     }
 
-    this.inputManager.pollGlobalDevices(dt, this.phase !== 'playing');
+    this.inputManager.pollGlobalDevices(
+      dt,
+      this.phase !== 'playing' || this.activePuzzlePlayerId !== null
+    );
 
     if (this.phase === 'menu') {
       this.elapsedSeconds += dt;
@@ -3845,6 +3898,7 @@ export class JupiterGameEngine {
     this.clearDynamicEntities();
     this.world.dispose();
     this.textures.dispose();
+    this.scene.environment?.dispose();
     for (const pt of this.particlePool) {
       pt.mesh.geometry.dispose();
       pt.mat.dispose();

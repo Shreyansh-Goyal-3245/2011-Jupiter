@@ -1286,6 +1286,7 @@ export function buildSpaceshipWorld(
   let doorOpenAmount = 0;
   let secDoorOpenAmount = 0;
   let nextDropId = 1;
+  let wasEscapePhase = false;
 
   const distScratch = fixtureSpecs.map((_, idx) => ({ idx, distSq: 0 }));
 
@@ -1498,6 +1499,13 @@ export function buildSpaceshipWorld(
           pm.emissiveIntensity = 0.35;
         });
       });
+      for (let i = 0; i < fixtureSpecs.length; i++) {
+        fixtureInst.setColorAt(i, tmpColor.setHex(fixtureSpecs[i].baseColor));
+      }
+      if (fixtureInst.instanceColor) {
+        fixtureInst.instanceColor.needsUpdate = true;
+      }
+      wasEscapePhase = false;
     },
     restoreWorldState: (saved) => {
       const openedMap = new Map(saved.openedDrawers.map((d) => [d.id, d]));
@@ -1604,7 +1612,7 @@ export function buildSpaceshipWorld(
         if (escapePhase && i % 2 === 0) {
           fixtureInst.setColorAt(i, tmpColor.setHex(0xdc2626).multiplyScalar(0.55 + alarmPulse * 0.65));
           fixtureColorsDirty = true;
-        } else if (escapePhase) {
+        } else if (escapePhase || wasEscapePhase) {
           fixtureInst.setColorAt(i, tmpColor.setHex(f.baseColor));
           fixtureColorsDirty = true;
         }
@@ -1617,6 +1625,7 @@ export function buildSpaceshipWorld(
           f.curIntensity = f.baseIntensity;
         }
       }
+      wasEscapePhase = escapePhase;
       if (fixtureColorsDirty && fixtureInst.instanceColor) {
         fixtureInst.instanceColor.needsUpdate = true;
       }
