@@ -6,10 +6,16 @@ import {
   LanRoomInfo,
   NetMatchState,
   NetPlayerPose,
+  OnlineSavedSessionSummary,
 } from './types';
 
 export type LanMatchEvent =
-  | { kind: 'match_started'; room: LanRoomInfo; localSlotIndex: number }
+  | {
+      kind: 'match_started';
+      room: LanRoomInfo;
+      localSlotIndex: number;
+      initialState?: NetMatchState | null;
+    }
   | {
       kind: 'match_rejoin';
       room: LanRoomInfo;
@@ -19,6 +25,7 @@ export type LanMatchEvent =
   | { kind: 'state_sync'; state: NetMatchState }
   | { kind: 'client_pose'; pose: NetPlayerPose }
   | { kind: 'client_action'; action: LanGameAction }
+  | { kind: 'saved_session_ack'; partyName: string; saveId: string }
   | { kind: 'kicked'; roomName: string };
 
 const CLIENT_ID_STORAGE_KEY = 'jupiter2011_lan_client_id';
@@ -26,12 +33,17 @@ const CLIENT_ID_STORAGE_KEY = 'jupiter2011_lan_client_id';
 function getOrCreateClientId(): string {
   if (typeof window === 'undefined') return 'crew_srv';
   try {
-    const existing = window.sessionStorage.getItem(CLIENT_ID_STORAGE_KEY);
-    if (existing) return existing;
+    const existing = window.localStorage.getItem(CLIENT_ID_STORAGE_KEY);
+    if (existing && existing.trim().length > 0) return existing.trim();
+    const migratedSession = window.sessionStorage.getItem(CLIENT_ID_STORAGE_KEY);
+    if (migratedSession && migratedSession.trim().length > 0) {
+      window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, migratedSession.trim());
+      return migratedSession.trim();
+    }
     const created = `crew_${Math.random().toString(36).slice(2, 8)}${Date.now()
       .toString(36)
-      .slice(-3)}`;
-    window.sessionStorage.setItem(CLIENT_ID_STORAGE_KEY, created);
+      .slice(-4)}`;
+    window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, created);
     return created;
   } catch {
     return `crew_${Math.random().toString(36).slice(2, 9)}`;
@@ -57,6 +69,8 @@ class LanNetworkClient {
     rooms: [],
     currentRoom: null,
     pendingInvite: null,
+    savedSessions: [],
+    savedSessionsCorruptCount: 0,
     error: null,
   };
 
@@ -102,10 +116,6 @@ class LanNetworkClient {
     const cleanName = username.trim().slice(0, 18) || this.state.username;
     this.enabled = true;
 
-    // Cloudflare Pages / GitHub Pages / Netlify / Vercel are static hosts.
-    // They cannot run a WebSocket server. LAN multiplayer requires self-hosting
-    // server.ts on the same network. Fail fast with a clear message instead of
-    // an infinite "CONNECTING..." reconnect loop.
     if (this.isStaticHosting()) {
       this.setState({
         connected: false,
@@ -172,6 +182,8 @@ class LanNetworkClient {
       rooms: [],
       currentRoom: null,
       pendingInvite: null,
+      savedSessions: [],
+      savedSessionsCorruptCount: 0,
       error: null,
     });
   }
@@ -226,8 +238,14 @@ class LanNetworkClient {
 
       const type = String(msg.type || '');
       if (type === 'welcome') {
+        const assignedId = String(msg.clientId || this.state.clientId);
+        try {
+          window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, assignedId);
+        } catch {
+          // ignore
+        }
         this.setState({
-          clientId: String(msg.clientId || this.state.clientId),
+          clientId: assignedId,
           username: String(msg.username || this.state.username),
         });
       } else if (type === 'lobby_state') {
@@ -241,11 +259,35 @@ class LanNetworkClient {
           currentRoom,
           error: null,
         });
+      } else if (type === 'saved_sessions_list') {
+        const sessions = Array.isArray(msg.sessions)
+          ? (msg.sessions as OnlineSavedSessionSummary[])
+          : [];
+        const corruptCount = Number(msg.corruptCount || 0);
+        this.setState({
+          savedSessions: sessions,
+          savedSessionsCorruptCount: Number.isFinite(corruptCount) ? corruptCount : 0,
+        });
+      } else if (type === 'saved_session_created') {
+        const created = msg.session as OnlineSavedSessionSummary | undefined;
+        if (created && created.saveId) {
+          const rest = this.state.savedSessions.filter((s) => s.saveId !== created.saveId);
+          this.setState({
+            savedSessions: [created, ...rest],
+            error: null,
+          });
+          this.emitMatch({
+            kind: 'saved_session_ack',
+            partyName: created.partyName,
+            saveId: created.saveId,
+          });
+        }
       } else if (type === 'invite') {
         const notice: LanInviteNotice = {
           fromUsername: String(msg.fromUsername || 'CREW'),
           roomId: String(msg.roomId || ''),
-          roomName: String(msg.roomName || 'ROOM'),
+          inviteCode: String(msg.inviteCode || ''),
+          roomName: String(msg.roomName || 'PARTY'),
           timestamp: Number(msg.timestamp || Date.now()),
         };
         this.setState({ pendingInvite: notice });
@@ -254,14 +296,15 @@ class LanNetworkClient {
       } else if (type === 'kicked') {
         this.setState({
           currentRoom: null,
-          error: `Removed from ${String(msg.roomName || 'room')} by host.`,
+          error: `Removed from ${String(msg.roomName || 'room')} by owner.`,
         });
         this.emitMatch({ kind: 'kicked', roomName: String(msg.roomName || 'room') });
       } else if (type === 'match_started') {
         const room = msg.room as LanRoomInfo;
         const localSlotIndex = Number(msg.localSlotIndex || 0);
+        const initialState = (msg.initialState as NetMatchState | null) ?? null;
         this.setState({ currentRoom: room, error: null });
-        this.emitMatch({ kind: 'match_started', room, localSlotIndex });
+        this.emitMatch({ kind: 'match_started', room, localSlotIndex, initialState });
       } else if (type === 'match_rejoin') {
         const room = msg.room as LanRoomInfo;
         const localSlotIndex = Number(msg.localSlotIndex || 0);
@@ -288,9 +331,6 @@ class LanNetworkClient {
       this.ws = null;
       if (!this.enabled) return;
 
-      // Stop retrying after too many attempts — the LAN server is unreachable
-      // (not running, wrong network, or blocked). Show a clear error instead of
-      // an infinite reconnect loop.
       if (this.reconnectAttempt >= this.maxReconnectAttempts) {
         this.setState({
           connected: false,
@@ -340,6 +380,17 @@ class LanNetworkClient {
     this.send({ type: 'join_room', roomId });
   }
 
+  public joinByInviteCode(inviteCode: string): void {
+    const clean = inviteCode.trim().toUpperCase();
+    if (!clean) return;
+    this.setState({ error: null, pendingInvite: null });
+    this.send({ type: 'join_room', inviteCode: clean });
+  }
+
+  public transferHost(targetId: string): void {
+    this.send({ type: 'transfer_host', targetId });
+  }
+
   public leaveRoom(): void {
     this.send({ type: 'leave_room' });
   }
@@ -362,6 +413,35 @@ class LanNetworkClient {
 
   public returnRoomToLobby(): void {
     this.send({ type: 'return_room_to_lobby' });
+  }
+
+  public requestSavedSessions(): void {
+    this.send({ type: 'request_saved_sessions' });
+  }
+
+  public saveOnlineSession(partyName: string, matchState: NetMatchState): void {
+    this.setState({ error: null });
+    this.send({ type: 'save_online_session', partyName, matchState });
+  }
+
+  public openSavedSession(saveId: string): void {
+    this.setState({ error: null, pendingInvite: null });
+    this.send({ type: 'open_saved_session', saveId });
+  }
+
+  public kickSavedMember(saveId: string, targetClientId: string): void {
+    this.setState({ error: null });
+    this.send({ type: 'kick_saved_member', saveId, targetClientId });
+  }
+
+  public restoreSavedMember(saveId: string, targetClientId: string): void {
+    this.setState({ error: null });
+    this.send({ type: 'restore_saved_member', saveId, targetClientId });
+  }
+
+  public deleteSavedSession(saveId: string): void {
+    this.setState({ error: null });
+    this.send({ type: 'delete_saved_session', saveId });
   }
 
   public dismissInvite(): void {

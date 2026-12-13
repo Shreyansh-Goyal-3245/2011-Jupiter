@@ -1,9 +1,11 @@
 import React from 'react';
 import {
+  AlertTriangle,
   Gamepad2,
   Keyboard,
   Monitor,
   Play,
+  RotateCw,
   Settings,
   Smartphone,
   Users,
@@ -11,6 +13,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { SavedGameSummary } from '../game/saveSystem';
 import {
   InputDeviceType,
   JoinedDeviceSlot,
@@ -24,16 +27,30 @@ interface MainMenuProps {
   joinedSlots: JoinedDeviceSlot[];
   activeInputMode: InputDeviceType;
   isPortrait: boolean;
-  focusIndex: number; // 0: Crew Count, 1: Start, 2: Settings, 3: Controls
+  focusIndex: number; // 0: Crew, 1: Continue, 2: New Game, 3: Settings, 4: Controls, 5: Party Lobby
   localNetworkEnabled: boolean;
   lanLobby: LanLobbyState;
+  savedSummary: SavedGameSummary | null;
+  offlineSaveCount: number;
+  onlineSaveCount: number;
+  menuNotice: string | null;
   onSelectPlayerCount: (count: PlayerCount) => void;
   onRemoveSlot: (slotIndex: number) => void;
+  onContinueGame: () => void;
   onStartGame: () => void;
+  onDismissNotice: () => void;
   onOpenSettings: () => void;
   onOpenControls: () => void;
   onToggleLocalNetwork: () => void;
   onOpenLanLobby: () => void;
+}
+
+function formatTime(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60)
+    .toString()
+    .padStart(2, '0');
+  return `${m}:${s}`;
 }
 
 export const MainMenu: React.FC<MainMenuProps> = ({
@@ -44,9 +61,15 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   focusIndex,
   localNetworkEnabled,
   lanLobby,
+  savedSummary,
+  offlineSaveCount,
+  onlineSaveCount,
+  menuNotice,
   onSelectPlayerCount,
   onRemoveSlot,
+  onContinueGame,
   onStartGame,
+  onDismissNotice,
   onOpenSettings,
   onOpenControls,
   onToggleLocalNetwork,
@@ -56,10 +79,10 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const isTouch = activeInputMode === 'touch';
 
   return (
-    <div className="fixed inset-0 z-20 flex flex-col justify-between p-3.5 sm:p-6 md:p-10 pointer-events-none overflow-y-auto">
+    <div className="fixed inset-0 z-20 flex flex-col justify-between p-3.5 sm:p-6 md:p-10 safe-pad pointer-events-none overflow-y-auto">
       {/* Top header */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono tracking-[0.2em] text-slate-400 shrink-0">
-        <span>USCSS JUPITER-2011 // DECK-04 (10 SECTORS)</span>
+        <span>USCSS JUPITER-2011 // DECK-04 (11 SECTORS)</span>
         <span className="flex items-center gap-1.5 text-sky-300">
           {isTouch ? (
             <>
@@ -105,9 +128,27 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </div>
 
           <p className="text-xs sm:text-sm text-slate-300 leading-relaxed mb-4">
-            Explore 10 interconnected ship sectors, complete emergency repairs, recover the Escape
+            Explore 11 interconnected ship sectors, complete emergency repairs, recover the Escape
             Key during the Escape Phase, and reach the SE Airlock alive.
           </p>
+
+          {/* Menu Alert Notice (e.g., No Saved Game found on Continue) */}
+          {menuNotice && (
+            <div className="mb-3 flex items-center justify-between gap-2 bg-amber-950/75 border border-amber-400/80 px-3 py-2 font-mono text-[11px] text-amber-200">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>{menuNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onDismissNotice}
+                className="min-w-[28px] min-h-[28px] flex items-center justify-center text-amber-300 hover:text-white cursor-pointer"
+                aria-label="Dismiss message"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {/* Player count selector (Focus Index 0) */}
           <div
@@ -148,13 +189,35 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </div>
           </div>
 
-          {/* Primary Menu Buttons (Focus 1, 2, 3) */}
+          {/* Primary Menu Buttons: Continue (Focus 1), New Game (Focus 2), Settings (Focus 3), Controls (Focus 4) */}
           <div className="flex flex-col gap-2.5 mt-3">
+            <button
+              type="button"
+              onClick={onContinueGame}
+              className={`w-full min-h-[48px] py-2.5 px-4 border font-mono text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                offlineSaveCount > 0 || onlineSaveCount > 0
+                  ? 'bg-sky-900/35 hover:bg-sky-800/45 border-sky-400/80 text-sky-100'
+                  : 'bg-[#0b1018] hover:bg-[#101723] border-slate-700/80 text-slate-300'
+              } ${focusIndex === 1 ? 'ring-2 ring-white outline-none' : ''}`}
+            >
+              <span className="flex items-center gap-2 font-bold tracking-[0.16em] text-xs sm:text-sm uppercase shrink-0">
+                <RotateCw className="w-4 h-4 text-sky-400 shrink-0" />
+                Continue
+              </span>
+              <span className="text-[10px] tracking-wider text-right truncate max-w-[250px] tabular-nums">
+                {savedSummary
+                  ? `${savedSummary.playerCount}P · ${savedSummary.sectorName} · ${formatTime(savedSummary.elapsedSeconds)} · ${offlineSaveCount + onlineSaveCount} SAVED`
+                  : onlineSaveCount > 0
+                    ? `${onlineSaveCount} ONLINE CO-OP SAVE${onlineSaveCount > 1 ? 'S' : ''}`
+                    : 'BROWSE OFFLINE & ONLINE SAVES'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={onStartGame}
               className={`w-full min-h-[48px] py-3 px-5 bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-mono font-bold tracking-[0.2em] text-sm uppercase flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                focusIndex === 1 ? 'ring-2 ring-white outline-none' : ''
+                focusIndex === 2 ? 'ring-2 ring-white outline-none' : ''
               }`}
             >
               <Play className="w-4 h-4 fill-current" />
@@ -166,7 +229,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 type="button"
                 onClick={onOpenSettings}
                 className={`min-h-[44px] py-2.5 px-4 bg-[#0d131d] hover:bg-[#151e2e] border text-slate-200 font-mono text-xs tracking-widest uppercase flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                  focusIndex === 2 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
+                  focusIndex === 3 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
                 }`}
               >
                 <Settings className="w-3.5 h-3.5" />
@@ -176,7 +239,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 type="button"
                 onClick={onOpenControls}
                 className={`min-h-[44px] py-2.5 px-4 bg-[#0d131d] hover:bg-[#151e2e] border text-slate-200 font-mono text-xs tracking-widest uppercase flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                  focusIndex === 3 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
+                  focusIndex === 4 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
                 }`}
               >
                 {isTouch ? <Smartphone className="w-3.5 h-3.5" /> : <Keyboard className="w-3.5 h-3.5" />}
@@ -184,8 +247,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               </button>
             </div>
 
-            {/* Optional Local Network Multiplayer Controls */}
-            <div className="border border-slate-800 bg-[#0b1018] p-2.5 font-mono text-xs space-y-2">
+            {/* Online / Local Network Party System */}
+            <div
+              className={`border bg-[#0b1018] p-2.5 font-mono text-xs space-y-2 ${
+                focusIndex === 5 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-800'
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   {localNetworkEnabled && lanLobby.connected ? (
@@ -194,13 +261,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     <WifiOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   )}
                   <span className="text-[11px] font-bold text-slate-200 tracking-wider truncate">
-                    LOCAL NETWORK MULTIPLAYER
+                    ONLINE / LAN CO-OP PARTIES
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={onToggleLocalNetwork}
-                  className={`px-2.5 py-1 border text-[10px] font-bold cursor-pointer ${
+                  className={`px-3 min-h-[32px] border text-[10px] font-bold cursor-pointer ${
                     localNetworkEnabled
                       ? 'bg-emerald-950/60 border-emerald-400 text-emerald-300'
                       : 'bg-[#111722] border-slate-700 text-slate-400 hover:text-slate-200'
@@ -214,12 +281,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 <button
                   type="button"
                   onClick={onOpenLanLobby}
-                  className="w-full min-h-[40px] py-2 px-3 bg-sky-700/35 hover:bg-sky-600/50 border border-sky-400/75 text-sky-200 font-bold tracking-widest uppercase flex items-center justify-between gap-2 cursor-pointer text-[11px]"
+                  className="w-full min-h-[44px] py-2 px-3 bg-sky-700/35 hover:bg-sky-600/50 border border-sky-400/75 text-sky-200 font-bold tracking-widest uppercase flex items-center justify-between gap-2 cursor-pointer text-[11px]"
                 >
-                  <span>OPEN LAN LOBBY</span>
+                  <span>OPEN PARTY LOBBY</span>
                   <span className="text-[10px] text-sky-300 tabular-nums">
                     {lanLobby.connected
-                      ? `${lanLobby.playersOnline.length} ONLINE · ${lanLobby.rooms.length} ROOMS`
+                      ? `${lanLobby.playersOnline.length} ONLINE · ${lanLobby.rooms.length} PARTIES`
                       : 'CONNECTING...'}
                   </span>
                 </button>
@@ -284,7 +351,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     type="button"
                     onClick={() => onRemoveSlot(slot.slotIndex)}
                     title="Leave slot"
-                    className="text-slate-500 hover:text-red-400 p-1 cursor-pointer"
+                    className="text-slate-500 hover:text-red-400 p-1 min-w-[32px] min-h-[32px] flex items-center justify-center cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -299,7 +366,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       <div className="text-center text-[10px] sm:text-[11px] font-mono tracking-[0.14em] text-slate-400 shrink-0 pt-1">
         {isTouch
           ? 'PORTRAIT TOUCH READY · VIRTUAL STICK + SWIPE LOOK · BLUETOOTH CONTROLLERS AUTO-DETECTED'
-          : 'MENU: D-PAD / ARROWS NAVIGATE · A / ENTER SELECT · B / ESC BACK · PLUG IN CONTROLLERS ANYTIME'}
+          : 'MENU: D-PAD / ARROWS NAVIGATE · A / ENTER SELECT · B / ESC BACK · M IN-GAME FOR SCHEMATIC MAP'}
       </div>
     </div>
   );

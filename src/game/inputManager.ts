@@ -88,6 +88,7 @@ export class DynamicInputManager {
       a: boolean;
       b: boolean;
       start: boolean;
+      l3: boolean;
       repeatTimer: number;
     }
   >();
@@ -400,6 +401,10 @@ export class DynamicInputManager {
       this.registerPrimaryTouchOrKb('keyboard_mouse');
     }
 
+    if (e.code === 'Tab') {
+      e.preventDefault();
+    }
+
     if (!this.heldKeys.has(e.code)) {
       this.justPressedKeys.add(e.code);
       if (e.code === 'ArrowUp') this.emitMenu('up');
@@ -409,6 +414,7 @@ export class DynamicInputManager {
       else if (e.code === 'Enter') this.emitMenu('confirm');
       else if (e.code === 'Escape') this.emitMenu('pause');
       else if (e.code === 'Backspace') this.emitMenu('back');
+      else if (e.code === 'KeyM' || e.code === 'Tab') this.emitMenu('minimap');
     }
     this.heldKeys.add(e.code);
   };
@@ -561,6 +567,7 @@ export class DynamicInputManager {
         a: false,
         b: false,
         start: false,
+        l3: false,
         repeatTimer: 0,
       };
 
@@ -575,9 +582,13 @@ export class DynamicInputManager {
       const curA = Boolean(pad.buttons[0]?.pressed);
       const curB = Boolean(pad.buttons[1]?.pressed);
       const curStart = Boolean(pad.buttons[9]?.pressed);
+      const curL3 = Boolean(pad.buttons[10]?.pressed);
 
       if (curStart && !prev.start) {
         this.emitMenu('pause');
+      }
+      if (curL3 && !prev.l3 && !inMenuOrPaused) {
+        this.emitMenu('minimap');
       }
 
       if (inMenuOrPaused) {
@@ -619,6 +630,7 @@ export class DynamicInputManager {
       prev.a = curA;
       prev.b = curB;
       prev.start = curStart;
+      prev.l3 = curL3;
       this.prevMenuPadState.set(pad.index, prev);
     }
   }

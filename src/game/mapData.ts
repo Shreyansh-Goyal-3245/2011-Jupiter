@@ -1,4 +1,4 @@
-import { MissionId, SupplyType } from './types';
+import { MissionId, SupplyType, WorldCollider } from './types';
 
 export const CELL_SIZE = 3.0;
 export const WALL_HEIGHT = 3.8;
@@ -412,7 +412,7 @@ export function resolveCircleGridCollision(
   radius: number,
   exitUnlocked: boolean,
   securityUnlocked: boolean,
-  propColliders?: { x: number; z: number; r: number }[]
+  propColliders?: WorldCollider[]
 ): { x: number; z: number } {
   let nx = x;
   let nz = z;
@@ -459,18 +459,63 @@ export function resolveCircleGridCollision(
   if (propColliders) {
     for (let i = 0; i < propColliders.length; i++) {
       const p = propColliders[i];
-      const dx = nx - p.x;
-      const dz = nz - p.z;
-      const minD = radius + p.r;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < minD * minD) {
-        const d = Math.sqrt(dSq);
-        if (d > 0.0001) {
-          const push = minD - d;
-          nx += (dx / d) * push;
-          nz += (dz / d) * push;
-        } else {
-          nx += minD;
+      if (p.type === 'obb') {
+        const halfW = p.halfW ?? 0.4;
+        const halfD = p.halfD ?? 0.4;
+        const yaw = p.yaw ?? 0;
+        const cos = Math.cos(yaw);
+        const sin = Math.sin(yaw);
+
+        const dx = nx - p.x;
+        const dz = nz - p.z;
+        // Quick bounding check before trig local projection
+        const maxBound = Math.hypot(halfW, halfD) + radius;
+        if (dx * dx + dz * dz > maxBound * maxBound) continue;
+
+        const lx = dx * cos - dz * sin;
+        const lz = dx * sin + dz * cos;
+
+        const clx = Math.max(-halfW, Math.min(lx, halfW));
+        const clz = Math.max(-halfD, Math.min(lz, halfD));
+        const dlx = lx - clx;
+        const dlz = lz - clz;
+        const distSq = dlx * dlx + dlz * dlz;
+
+        if (distSq < radius * radius) {
+          let plx = 0;
+          let plz = 0;
+          const dist = Math.sqrt(distSq);
+          if (dist > 0.0001) {
+            const push = radius - dist;
+            plx = (dlx / dist) * push;
+            plz = (dlz / dist) * push;
+          } else {
+            const penX = halfW - Math.abs(lx);
+            const penZ = halfD - Math.abs(lz);
+            if (penX < penZ) {
+              plx = (lx >= 0 ? 1 : -1) * (penX + radius);
+            } else {
+              plz = (lz >= 0 ? 1 : -1) * (penZ + radius);
+            }
+          }
+          nx += plx * cos + plz * sin;
+          nz += -plx * sin + plz * cos;
+        }
+      } else {
+        const pr = p.r ?? 0.35;
+        const dx = nx - p.x;
+        const dz = nz - p.z;
+        const minD = radius + pr;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minD * minD) {
+          const d = Math.sqrt(dSq);
+          if (d > 0.0001) {
+            const push = minD - d;
+            nx += (dx / d) * push;
+            nz += (dz / d) * push;
+          } else {
+            nx += minD;
+          }
         }
       }
     }
@@ -489,7 +534,7 @@ export function raycastGridDistance(
   maxDist: number,
   exitUnlocked: boolean,
   securityUnlocked: boolean,
-  propColliders?: { x: number; z: number; r: number }[]
+  propColliders?: WorldCollider[]
 ): number {
   let limit = maxDist;
 
@@ -499,6 +544,99 @@ export function raycastGridDistance(
   } else if (dy > 0.0001 && oy < WALL_HEIGHT - 0.01) {
     const tCeil = (WALL_HEIGHT - oy) / dy;
     if (tCeil > 0 && tCeil < limit) limit = tCeil;
+  }
+
+  if (propColliders) {
+    for (let i = 0; i < propColliders.length; i++) {
+      const p = propColliders[i];
+      const maxY = p.maxY ?? 1.25;
+      if (oy > maxY && dy >= 0) continue;
+
+      if (p.type === 'obb') {
+        const halfW = p.halfW ?? 0.4;
+        const halfD = p.halfD ?? 0.4;
+        const yaw = p.yaw ?? 0;
+        const cos = Math.cos(yaw);
+        const sin = Math.sin(yaw);
+
+        const rx = ox - p.x;
+        const rz = oz - p.z;
+        const lox = rx * cos - rz * sin;
+        const loz = rx * sin + rz * cos;
+        const ldx = dx * cos - dz * sin;
+        const ldz = dx * sin + dz * cos;
+
+        let tMin = 0.04;
+        let tMax = limit;
+
+        if (Math.abs(ldx) < 1e-7) {
+          if (lox < -halfW || lox > halfW) continue;
+        } else {
+          let t1 = (-halfW - lox) / ldx;
+          let t2 = (halfW - lox) / ldx;
+          if (t1 > t2) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+          }
+          tMin = Math.max(tMin, t1);
+          tMax = Math.min(tMax, t2);
+          if (tMin > tMax) continue;
+        }
+
+        if (Math.abs(dy) < 1e-7) {
+          if (oy < 0 || oy > maxY) continue;
+        } else {
+          let t1 = (0 - oy) / dy;
+          let t2 = (maxY - oy) / dy;
+          if (t1 > t2) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+          }
+          tMin = Math.max(tMin, t1);
+          tMax = Math.min(tMax, t2);
+          if (tMin > tMax) continue;
+        }
+
+        if (Math.abs(ldz) < 1e-7) {
+          if (loz < -halfD || loz > halfD) continue;
+        } else {
+          let t1 = (-halfD - loz) / ldz;
+          let t2 = (halfD - loz) / ldz;
+          if (t1 > t2) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+          }
+          tMin = Math.max(tMin, t1);
+          tMax = Math.min(tMax, t2);
+          if (tMin > tMax) continue;
+        }
+
+        if (tMin > 0.04 && tMin < limit) {
+          limit = tMin;
+        }
+      } else {
+        const pr = p.r ?? 0.35;
+        const rx = ox - p.x;
+        const rz = oz - p.z;
+        const a = dx * dx + dz * dz;
+        if (a < 1e-7) continue;
+        const b = 2 * (rx * dx + rz * dz);
+        const c = rx * rx + rz * rz - pr * pr;
+        const disc = b * b - 4 * a * c;
+        if (disc < 0) continue;
+        const sqrtD = Math.sqrt(disc);
+        const tHit = (-b - sqrtD) / (2 * a);
+        if (tHit > 0.04 && tHit < limit) {
+          const hitY = oy + dy * tHit;
+          if (hitY >= 0 && hitY <= maxY) {
+            limit = tHit;
+          }
+        }
+      }
+    }
   }
 
   const hLen = Math.hypot(dx, dz);

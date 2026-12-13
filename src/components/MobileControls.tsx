@@ -25,8 +25,6 @@ interface MobileControlsProps {
   onUnlockAudio: () => void;
 }
 
-const STICK_RADIUS = 46;
-
 export const MobileControls: React.FC<MobileControlsProps> = ({
   player,
   isPortrait,
@@ -48,7 +46,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [firePressed, setFirePressed] = useState(false);
 
-  // Clear active touch inputs when controls unmount without toggling touch mode back on
+  const stickRadius = isPortrait ? 42 : 36;
+
   useEffect(() => {
     return () => {
       onClearTouchInputs();
@@ -61,13 +60,13 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     let dx = clientX - cx;
     let dy = clientY - cy;
     const dist = Math.hypot(dx, dy);
-    if (dist > STICK_RADIUS) {
-      dx = (dx / dist) * STICK_RADIUS;
-      dy = (dy / dist) * STICK_RADIUS;
+    if (dist > stickRadius) {
+      dx = (dx / dist) * stickRadius;
+      dy = (dy / dist) * stickRadius;
     }
     setKnobOffset({ x: dx, y: dy });
-    const normRight = dx / STICK_RADIUS;
-    const normForward = -dy / STICK_RADIUS;
+    const normRight = dx / stickRadius;
+    const normForward = -dy / stickRadius;
     onMoveVector(normRight, normForward);
   };
 
@@ -111,7 +110,6 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     }
   };
 
-  // Dedicated full-screen swipe-look layer (buttons stopPropagation so they never conflict)
   const handleLookTouchStart = (e: React.TouchEvent) => {
     onUnlockAudio();
     if (lookTouchIdRef.current !== null) return;
@@ -193,6 +191,40 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           ? 'KEY'
           : 'SHOOT';
 
+  const renderPrimaryButton = (sizeClass: string) => (
+    <button
+      type="button"
+      onTouchStart={handleFireTouchStart}
+      onTouchEnd={handleFireTouchEnd}
+      onTouchCancel={handleFireTouchEnd}
+      className={`${sizeClass} rounded-full border-2 flex flex-col items-center justify-center shadow-xl transition-transform ${
+        firePressed ? 'scale-95' : 'scale-100'
+      } ${
+        player.activeItemType === 'flashlight'
+          ? 'bg-yellow-500/85 border-yellow-200 text-slate-950'
+          : player.activeItemType === 'bandage' || player.activeItemType === 'medkit'
+            ? 'bg-emerald-600/85 border-emerald-200 text-white'
+            : player.activeItemType === 'escape_key'
+              ? 'bg-amber-500/85 border-amber-200 text-slate-950'
+              : 'bg-red-600/88 border-red-300 text-white'
+      }`}
+      aria-label={primaryLabel}
+    >
+      {player.activeItemType === 'flashlight' ? (
+        <Flashlight className="w-5 h-5" />
+      ) : player.activeItemType === 'bandage' || player.activeItemType === 'medkit' ? (
+        <PlusSquare className="w-5 h-5" />
+      ) : player.activeItemType === 'escape_key' ? (
+        <KeyRound className="w-5 h-5" />
+      ) : (
+        <Crosshair className="w-5 h-5" />
+      )}
+      <span className="font-mono text-[8px] sm:text-[9px] font-black tracking-wider mt-0.5">
+        {primaryLabel}
+      </span>
+    </button>
+  );
+
   return (
     <div
       className="fixed inset-0 z-20 pointer-events-auto select-none touch-none"
@@ -209,152 +241,208 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         onTouchEnd={handleStickTouchEnd}
         onTouchCancel={handleStickTouchEnd}
         className={`absolute ${
-          isPortrait ? 'left-3.5 bottom-[96px]' : 'left-6 bottom-6'
-        } w-[124px] h-[124px] rounded-full bg-[#090d14]/55 border-2 border-slate-300/35 flex items-center justify-center touch-none`}
+          isPortrait
+            ? 'left-2.5 min-[400px]:left-3.5 bottom-[calc(4.35rem+env(safe-area-inset-bottom))] w-[110px] h-[110px] min-[400px]:w-[120px] min-[400px]:h-[120px]'
+            : 'left-2.5 bottom-[calc(0.55rem+env(safe-area-inset-bottom))] w-[96px] h-[96px]'
+        } rounded-full bg-[#090d14]/55 border-2 border-slate-300/35 flex items-center justify-center touch-none`}
         aria-label="Movement Joystick"
       >
-        {/* Crosshair ticks inside pad */}
         <div className="absolute top-2 w-1.5 h-1.5 border-l-2 border-t-2 border-slate-300/45 rotate-45" />
         <div className="absolute bottom-2 w-1.5 h-1.5 border-r-2 border-b-2 border-slate-300/45 rotate-45" />
         <div className="absolute left-2 w-1.5 h-1.5 border-l-2 border-b-2 border-slate-300/45 rotate-45" />
         <div className="absolute right-2 w-1.5 h-1.5 border-r-2 border-t-2 border-slate-300/45 rotate-45" />
 
-        {/* Movable inner thumb knob */}
         <div
-          className="w-12 h-12 rounded-full bg-slate-200/30 border-2 border-slate-100/75 shadow-lg pointer-events-none"
+          className={`${
+            isPortrait ? 'w-11 h-11 min-[400px]:w-12 min-[400px]:h-12' : 'w-10 h-10'
+          } rounded-full bg-slate-200/30 border-2 border-slate-100/75 shadow-lg pointer-events-none`}
           style={{
             transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
           }}
         />
       </div>
 
-      {/* Right Side: Among-Us-Style Circular Action Cluster */}
-      <div
-        className={`absolute ${
-          isPortrait ? 'right-3.5 bottom-[92px]' : 'right-5 bottom-6'
-        } flex flex-col items-end gap-2.5`}
-      >
-        {/* Upper Utility Row: Jump, Aim, Weapon Swap */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onTouchStart={tapButton('jump')}
-            className="w-12 h-12 rounded-full bg-[#0a0f18]/80 border-2 border-slate-400/55 active:scale-95 flex flex-col items-center justify-center text-slate-100"
-            aria-label="Jump"
-          >
-            <ArrowUp className="w-4 h-4" />
-            <span className="font-mono text-[8px] font-bold">JUMP</span>
-          </button>
+      {/* Right Side: Responsive Circular Action Cluster (Portrait vs Low-Profile Landscape) */}
+      {isPortrait ? (
+        <div className="absolute right-2.5 min-[400px]:right-3.5 bottom-[calc(4.35rem+env(safe-area-inset-bottom))] flex flex-col items-end gap-2">
+          {/* Upper Utility Row: Jump, Aim, Weapon Swap (>= 44px hitboxes) */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onTouchStart={tapButton('jump')}
+              className="w-11 h-11 rounded-full bg-[#0a0f18]/80 border-2 border-slate-400/55 active:scale-95 flex flex-col items-center justify-center text-slate-100"
+              aria-label="Jump"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+              <span className="font-mono text-[8px] font-bold">JUMP</span>
+            </button>
 
-          <button
-            type="button"
-            onTouchStart={(e) => {
-              e.stopPropagation();
-              onUnlockAudio();
-              onButtonState('aim', !player.aiming);
-            }}
-            className={`w-12 h-12 rounded-full border-2 active:scale-95 flex flex-col items-center justify-center ${
-              player.aiming
-                ? 'bg-sky-600/80 border-sky-300 text-white'
-                : 'bg-[#0a0f18]/80 border-slate-400/55 text-slate-100'
-            }`}
-            aria-label="Toggle Aim"
-          >
-            <Crosshair className="w-4 h-4" />
-            <span className="font-mono text-[8px] font-bold">AIM</span>
-          </button>
+            <button
+              type="button"
+              onTouchStart={(e) => {
+                e.stopPropagation();
+                onUnlockAudio();
+                onButtonState('aim', !player.aiming);
+              }}
+              className={`w-11 h-11 rounded-full border-2 active:scale-95 flex flex-col items-center justify-center ${
+                player.aiming
+                  ? 'bg-sky-600/80 border-sky-300 text-white'
+                  : 'bg-[#0a0f18]/80 border-slate-400/55 text-slate-100'
+              }`}
+              aria-label="Toggle Aim"
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+              <span className="font-mono text-[8px] font-bold">AIM</span>
+            </button>
 
-          <button
-            type="button"
-            onTouchStart={tapButton('cycleWeapon')}
-            className="w-12 h-12 rounded-full bg-[#0a0f18]/80 border-2 border-amber-400/55 active:scale-95 flex flex-col items-center justify-center text-amber-200"
-            aria-label="Switch Weapon"
-          >
-            <Repeat className="w-4 h-4" />
-            <span className="font-mono text-[8px] font-bold">
-              {spec.name.slice(0, 3)}
-            </span>
-          </button>
+            <button
+              type="button"
+              onTouchStart={tapButton('cycleWeapon')}
+              className="w-11 h-11 rounded-full bg-[#0a0f18]/80 border-2 border-amber-400/55 active:scale-95 flex flex-col items-center justify-center text-amber-200"
+              aria-label="Switch Weapon"
+            >
+              <Repeat className="w-3.5 h-3.5" />
+              <span className="font-mono text-[8px] font-bold">{spec.name.slice(0, 3)}</span>
+            </button>
+          </div>
+
+          {/* Middle Row: Torch, Reload */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onTouchStart={tapButton('flashlight')}
+              className={`w-12 h-12 rounded-full border-2 active:scale-95 flex flex-col items-center justify-center ${
+                torchLit
+                  ? 'bg-yellow-500/85 border-yellow-200 text-slate-950'
+                  : hasTorch
+                    ? 'bg-[#0a0f18]/85 border-yellow-300/60 text-yellow-200'
+                    : 'bg-[#0a0f18]/75 border-slate-600/60 text-slate-400'
+              }`}
+              aria-label="Toggle Flashlight"
+            >
+              <Flashlight className="w-4 h-4" />
+              <span className="font-mono text-[8px] font-bold">LIGHT</span>
+            </button>
+
+            <button
+              type="button"
+              onTouchStart={tapButton('reload')}
+              className="w-12 h-12 rounded-full bg-[#0a0f18]/85 border-2 border-slate-300/65 active:scale-95 flex flex-col items-center justify-center text-slate-100"
+              aria-label="Reload Weapon"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span className="font-mono text-[8px] font-bold">RELOAD</span>
+            </button>
+          </div>
+
+          {/* Primary Action Row */}
+          <div className="flex items-end gap-2.5">
+            <button
+              type="button"
+              onTouchStart={tapButton('interact')}
+              className="w-[52px] h-[52px] rounded-full bg-[#0c1420]/90 border-2 border-emerald-400/80 active:scale-95 flex flex-col items-center justify-center text-emerald-200 shadow-lg"
+              aria-label="Interact"
+            >
+              <Hand className="w-4 h-4" />
+              <span className="font-mono text-[8px] font-bold mt-0.5">USE</span>
+            </button>
+
+            {renderPrimaryButton('w-[66px] h-[66px]')}
+          </div>
         </div>
+      ) : (
+        <div className="absolute right-2.5 bottom-[calc(0.55rem+env(safe-area-inset-bottom))] flex flex-col items-end gap-1.5">
+          {/* Compact Top Row in Landscape */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onTouchStart={tapButton('jump')}
+              className="w-11 h-11 rounded-full bg-[#0a0f18]/80 border-2 border-slate-400/55 active:scale-95 flex flex-col items-center justify-center text-slate-100"
+              aria-label="Jump"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+              <span className="font-mono text-[7px] font-bold">JUMP</span>
+            </button>
 
-        {/* Middle Row: Torch, Reload */}
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onTouchStart={tapButton('flashlight')}
-            className={`w-[52px] h-[52px] rounded-full border-2 active:scale-95 flex flex-col items-center justify-center ${
-              torchLit
-                ? 'bg-yellow-500/85 border-yellow-200 text-slate-950'
-                : hasTorch
-                  ? 'bg-[#0a0f18]/85 border-yellow-300/60 text-yellow-200'
-                  : 'bg-[#0a0f18]/75 border-slate-600/60 text-slate-400'
-            }`}
-            aria-label="Toggle Flashlight"
-          >
-            <Flashlight className="w-4 h-4" />
-            <span className="font-mono text-[8px] font-bold">LIGHT</span>
-          </button>
+            <button
+              type="button"
+              onTouchStart={(e) => {
+                e.stopPropagation();
+                onUnlockAudio();
+                onButtonState('aim', !player.aiming);
+              }}
+              className={`w-11 h-11 rounded-full border-2 active:scale-95 flex flex-col items-center justify-center ${
+                player.aiming
+                  ? 'bg-sky-600/80 border-sky-300 text-white'
+                  : 'bg-[#0a0f18]/80 border-slate-400/55 text-slate-100'
+              }`}
+              aria-label="Toggle Aim"
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+              <span className="font-mono text-[7px] font-bold">AIM</span>
+            </button>
 
-          <button
-            type="button"
-            onTouchStart={tapButton('reload')}
-            className="w-[52px] h-[52px] rounded-full bg-[#0a0f18]/85 border-2 border-slate-300/65 active:scale-95 flex flex-col items-center justify-center text-slate-100"
-            aria-label="Reload Weapon"
-          >
-            <RefreshCw className="w-4 h-4" />
-            <span className="font-mono text-[8px] font-bold">RELOAD</span>
-          </button>
+            <button
+              type="button"
+              onTouchStart={tapButton('cycleWeapon')}
+              className="w-11 h-11 rounded-full bg-[#0a0f18]/80 border-2 border-amber-400/55 active:scale-95 flex flex-col items-center justify-center text-amber-200"
+              aria-label="Switch Weapon"
+            >
+              <Repeat className="w-3.5 h-3.5" />
+              <span className="font-mono text-[7px] font-bold">{spec.name.slice(0, 3)}</span>
+            </button>
+
+            <button
+              type="button"
+              onTouchStart={tapButton('flashlight')}
+              className={`w-11 h-11 rounded-full border-2 active:scale-95 flex flex-col items-center justify-center ${
+                torchLit
+                  ? 'bg-yellow-500/85 border-yellow-200 text-slate-950'
+                  : hasTorch
+                    ? 'bg-[#0a0f18]/85 border-yellow-300/60 text-yellow-200'
+                    : 'bg-[#0a0f18]/75 border-slate-600/60 text-slate-400'
+              }`}
+              aria-label="Toggle Flashlight"
+            >
+              <Flashlight className="w-3.5 h-3.5" />
+              <span className="font-mono text-[7px] font-bold">LIGHT</span>
+            </button>
+          </div>
+
+          {/* Primary Landscape Row */}
+          <div className="flex items-end gap-2">
+            <button
+              type="button"
+              onTouchStart={tapButton('reload')}
+              className="w-11 h-11 rounded-full bg-[#0a0f18]/85 border-2 border-slate-300/65 active:scale-95 flex flex-col items-center justify-center text-slate-100"
+              aria-label="Reload Weapon"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="font-mono text-[7px] font-bold">RLD</span>
+            </button>
+
+            <button
+              type="button"
+              onTouchStart={tapButton('interact')}
+              className="w-12 h-12 rounded-full bg-[#0c1420]/90 border-2 border-emerald-400/80 active:scale-95 flex flex-col items-center justify-center text-emerald-200 shadow-lg"
+              aria-label="Interact"
+            >
+              <Hand className="w-4 h-4" />
+              <span className="font-mono text-[8px] font-bold mt-0.5">USE</span>
+            </button>
+
+            {renderPrimaryButton('w-[58px] h-[58px]')}
+          </div>
         </div>
-
-        {/* Primary Action Row: Interact Hand + Large Primary Shoot/Use Circle */}
-        <div className="flex items-end gap-3">
-          <button
-            type="button"
-            onTouchStart={tapButton('interact')}
-            className="w-[58px] h-[58px] rounded-full bg-[#0c1420]/90 border-2 border-emerald-400/80 active:scale-95 flex flex-col items-center justify-center text-emerald-200 shadow-lg"
-            aria-label="Interact"
-          >
-            <Hand className="w-5 h-5" />
-            <span className="font-mono text-[8px] font-bold mt-0.5">USE</span>
-          </button>
-
-          <button
-            type="button"
-            onTouchStart={handleFireTouchStart}
-            onTouchEnd={handleFireTouchEnd}
-            onTouchCancel={handleFireTouchEnd}
-            className={`w-[72px] h-[72px] rounded-full border-2 flex flex-col items-center justify-center shadow-xl transition-transform ${
-              firePressed ? 'scale-95' : 'scale-100'
-            } ${
-              player.activeItemType === 'flashlight'
-                ? 'bg-yellow-500/85 border-yellow-200 text-slate-950'
-                : player.activeItemType === 'bandage' || player.activeItemType === 'medkit'
-                  ? 'bg-emerald-600/85 border-emerald-200 text-white'
-                  : player.activeItemType === 'escape_key'
-                    ? 'bg-amber-500/85 border-amber-200 text-slate-950'
-                    : 'bg-red-600/88 border-red-300 text-white'
-            }`}
-            aria-label={primaryLabel}
-          >
-            {player.activeItemType === 'flashlight' ? (
-              <Flashlight className="w-6 h-6" />
-            ) : player.activeItemType === 'bandage' || player.activeItemType === 'medkit' ? (
-              <PlusSquare className="w-6 h-6" />
-            ) : player.activeItemType === 'escape_key' ? (
-              <KeyRound className="w-6 h-6" />
-            ) : (
-              <Crosshair className="w-6 h-6" />
-            )}
-            <span className="font-mono text-[9px] font-black tracking-wider mt-0.5">
-              {primaryLabel}
-            </span>
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Bottom-Center Tappable 3-Slot Inventory Bar + Swap / Drop */}
       <div
-        className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-[#070b11]/92 border border-slate-700/90 p-1.5 shadow-2xl"
+        className={`absolute ${
+          isPortrait
+            ? 'bottom-[calc(0.5rem+env(safe-area-inset-bottom))] max-w-[calc(100vw-12px)] p-1 gap-1'
+            : 'bottom-[calc(0.4rem+env(safe-area-inset-bottom))] max-w-[calc(100vw-240px)] p-1 gap-1'
+        } left-1/2 -translate-x-1/2 flex items-center bg-[#070b11]/92 border border-slate-700/90 shadow-2xl`}
         onTouchStart={(e) => e.stopPropagation()}
       >
         {player.slots.map((slotItem, idx) => {
@@ -368,7 +456,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                 onUnlockAudio();
                 onSelectSlot(idx);
               }}
-              className={`min-w-[66px] h-[52px] px-1.5 flex flex-col items-center justify-center border font-mono leading-tight active:scale-95 ${
+              className={`${
+                isPortrait
+                  ? 'w-[56px] min-[400px]:w-[64px] h-[48px]'
+                  : 'w-[46px] sm:w-[54px] h-[44px]'
+              } px-1 flex flex-col items-center justify-center border font-mono leading-tight active:scale-95 ${
                 isSelected
                   ? 'border-sky-400 bg-sky-950/80 ring-1 ring-sky-400'
                   : 'border-slate-700/85 bg-[#0d131d]'
@@ -376,44 +468,54 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               aria-label={`Slot ${idx + 1}`}
             >
               <span
-                className={`text-[9px] ${
+                className={`text-[8px] sm:text-[9px] ${
                   isSelected ? 'text-sky-300 font-bold' : 'text-slate-500'
                 }`}
               >
                 {idx + 1}
               </span>
               {slotItem === null ? (
-                <span className="text-[10px] text-slate-600">—</span>
+                <span className="text-[9px] text-slate-600">—</span>
               ) : slotItem.type === 'gun' ? (
                 <>
-                  <span className="text-[10px] font-bold text-amber-300">{spec.name}</span>
-                  <span className="text-[9px] tabular-nums text-slate-300">
+                  <span className="text-[9px] sm:text-[10px] font-bold text-amber-300 truncate max-w-full">
+                    {spec.name}
+                  </span>
+                  <span className="text-[8px] sm:text-[9px] tabular-nums text-slate-300">
                     {player.magAmmo[player.weapon]}/{player.reserveAmmo}
                   </span>
                 </>
               ) : slotItem.type === 'flashlight' ? (
                 <>
-                  <span className="text-[10px] font-bold text-yellow-300">TORCH</span>
-                  <span className="text-[9px] tabular-nums text-yellow-200/80">
+                  <span className="text-[9px] sm:text-[10px] font-bold text-yellow-300">TORCH</span>
+                  <span className="text-[8px] sm:text-[9px] tabular-nums text-yellow-200/80">
                     {player.flashlightCharge}%
                   </span>
                 </>
               ) : slotItem.type === 'bandage' ? (
                 <>
-                  <span className="text-[10px] font-bold text-rose-400">BANDAGE</span>
-                  <span className="text-[9px] tabular-nums text-rose-200">×{slotItem.count}</span>
+                  <span className="text-[9px] sm:text-[10px] font-bold text-rose-400 truncate max-w-full">
+                    BANDAGE
+                  </span>
+                  <span className="text-[8px] sm:text-[9px] tabular-nums text-rose-200">
+                    ×{slotItem.count}
+                  </span>
                 </>
               ) : slotItem.type === 'medkit' ? (
                 <>
-                  <span className="text-[10px] font-bold text-emerald-400">MEDKIT</span>
-                  <span className="text-[9px] tabular-nums text-emerald-200">
+                  <span className="text-[9px] sm:text-[10px] font-bold text-emerald-400 truncate max-w-full">
+                    MEDKIT
+                  </span>
+                  <span className="text-[8px] sm:text-[9px] tabular-nums text-emerald-200">
                     ×{slotItem.count}
                   </span>
                 </>
               ) : (
                 <>
-                  <span className="text-[10px] font-black text-amber-300">ESC KEY</span>
-                  <span className="text-[8px] text-amber-200">UNIQUE</span>
+                  <span className="text-[9px] sm:text-[10px] font-black text-amber-300 truncate max-w-full">
+                    ESC KEY
+                  </span>
+                  <span className="text-[7px] text-amber-200">UNIQUE</span>
                 </>
               )}
             </button>
@@ -423,7 +525,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         <button
           type="button"
           onTouchStart={tapButton('swapSlot')}
-          className="h-[52px] min-w-[44px] px-2 border border-slate-700 bg-[#0d131d] active:bg-slate-800 flex flex-col items-center justify-center font-mono text-slate-300"
+          className={`${
+            isPortrait ? 'h-[48px]' : 'h-[44px]'
+          } min-w-[44px] px-1.5 border border-slate-700 bg-[#0d131d] active:bg-slate-800 flex flex-col items-center justify-center font-mono text-slate-300`}
           aria-label="Swap Inventory Slot"
         >
           <Repeat className="w-3.5 h-3.5 mb-0.5" />
@@ -434,7 +538,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           <button
             type="button"
             onTouchStart={tapButton('dropItem')}
-            className="h-[52px] min-w-[44px] px-2 border border-red-500/70 bg-red-950/75 active:bg-red-900 flex flex-col items-center justify-center font-mono text-red-200"
+            className={`${
+              isPortrait ? 'h-[48px]' : 'h-[44px]'
+            } min-w-[44px] px-1.5 border border-red-500/70 bg-red-950/75 active:bg-red-900 flex flex-col items-center justify-center font-mono text-red-200`}
             aria-label="Drop Active Item"
           >
             <Trash2 className="w-3.5 h-3.5 mb-0.5" />

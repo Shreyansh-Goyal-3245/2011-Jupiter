@@ -64,47 +64,62 @@ export function createProceduralTextures(
   const [floorCanvas, fCtx] = makeCanvas(floorRes, floorRes);
   fCtx.save();
   fCtx.scale(fScale, fScale);
-  fCtx.fillStyle = '#0f141c';
+  fCtx.fillStyle = '#121822';
   fCtx.fillRect(0, 0, 512, 512);
 
-  fCtx.strokeStyle = '#06090d';
-  fCtx.lineWidth = 7;
-  fCtx.strokeRect(5, 5, 246, 246);
-  fCtx.strokeRect(261, 5, 246, 246);
-  fCtx.strokeRect(5, 261, 246, 246);
-  fCtx.strokeRect(261, 261, 246, 246);
+  // Welded deck plate seams and bevel highlights
+  fCtx.strokeStyle = '#05080c';
+  fCtx.lineWidth = 8;
+  fCtx.strokeRect(4, 4, 248, 248);
+  fCtx.strokeRect(260, 4, 248, 248);
+  fCtx.strokeRect(4, 260, 248, 248);
+  fCtx.strokeRect(260, 260, 248, 248);
+
+  fCtx.strokeStyle = 'rgba(130, 155, 190, 0.22)';
+  fCtx.lineWidth = 2;
+  fCtx.strokeRect(10, 10, 236, 236);
+  fCtx.strokeRect(266, 10, 236, 236);
+  fCtx.strokeRect(10, 266, 236, 236);
+  fCtx.strokeRect(266, 266, 236, 236);
 
   for (let gx = 0; gx < 2; gx++) {
     for (let gy = 0; gy < 2; gy++) {
       const ox = gx * 256 + 24;
       const oy = gy * 256 + 24;
-      fCtx.fillStyle = '#090e14';
+      // Recessed grating shadow & brushed steel rib highlights
       for (let i = 0; i < 7; i++) {
-        fCtx.fillRect(ox + i * 34, oy, 18, 208);
-        fCtx.fillStyle = '#1c2430';
-        fCtx.fillRect(ox + i * 34 + 20, oy + 5, 4, 198);
-        fCtx.fillStyle = '#090e14';
+        fCtx.fillStyle = '#070b10';
+        fCtx.fillRect(ox + i * 34, oy, 19, 208);
+        fCtx.fillStyle = '#293548';
+        fCtx.fillRect(ox + i * 34 + 19, oy + 4, 6, 200);
+        fCtx.fillStyle = '#3f5069';
+        fCtx.fillRect(ox + i * 34 + 21, oy + 6, 2, 196);
       }
-      fCtx.fillStyle = '#263345';
+      // Corner hex bolts
       [
         [ox - 12, oy - 12],
         [ox + 220, oy - 12],
         [ox - 12, oy + 220],
         [ox + 220, oy + 220],
       ].forEach(([rx, ry]) => {
+        fCtx.fillStyle = '#36465e';
         fCtx.beginPath();
-        fCtx.arc(rx, ry, 5, 0, Math.PI * 2);
+        fCtx.arc(rx, ry, 5.5, 0, Math.PI * 2);
+        fCtx.fill();
+        fCtx.fillStyle = '#090d12';
+        fCtx.beginPath();
+        fCtx.arc(rx, ry, 2, 0, Math.PI * 2);
         fCtx.fill();
       });
     }
   }
 
-  for (let i = 0; i > -1 && i < 900; i++) {
+  for (let i = 0; i < 1100; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    const a = 0.03 + Math.random() * 0.11;
-    fCtx.fillStyle = Math.random() > 0.5 ? `rgba(0,0,0,${a})` : `rgba(140,160,190,${a * 0.6})`;
-    fCtx.fillRect(x, y, 1 + Math.random() * 5, 1 + Math.random() * 3);
+    const a = 0.04 + Math.random() * 0.14;
+    fCtx.fillStyle = Math.random() > 0.45 ? `rgba(0,0,0,${a})` : `rgba(170,195,225,${a * 0.72})`;
+    fCtx.fillRect(x, y, 1 + Math.random() * 6, 1 + Math.random() * 2.5);
   }
 
   // Floor edge dirt gradient
@@ -122,15 +137,15 @@ export function createProceduralTextures(
   floorColor.repeat.set(40, 40);
   floorColor.anisotropy = maxAnisotropy;
 
-  // Floor roughness — grates shine, plates are dull
+  // Floor roughness — grates have subtle metallic sheen without mirror hotspots
   const roughRes = sz(256);
   const rScale = roughRes / 256;
   const [floorRoughCanvas, frCtx] = makeCanvas(roughRes, roughRes);
   frCtx.save();
   frCtx.scale(rScale, rScale);
-  frCtx.fillStyle = '#6e6e6e';
+  frCtx.fillStyle = '#c4c4c4';
   frCtx.fillRect(0, 0, 256, 256);
-  frCtx.fillStyle = '#2c2c2c';
+  frCtx.fillStyle = '#989898';
   for (let i = 0; i < 7; i++) {
     frCtx.fillRect(14 + i * 35, 14, 14, 228);
   }
@@ -207,48 +222,67 @@ export function createProceduralTextures(
   const [wallCanvas, wCtx] = makeCanvas(wallRes, wallRes);
   wCtx.save();
   wCtx.scale(wScale, wScale);
-  wCtx.fillStyle = '#1a222e';
+  wCtx.fillStyle = '#1e2736';
   wCtx.fillRect(0, 0, 512, 512);
 
-  wCtx.fillStyle = '#10161e';
+  // Recessed armored bulkhead bays
+  wCtx.fillStyle = '#111822';
   wCtx.fillRect(24, 28, 212, 288);
   wCtx.fillRect(276, 28, 212, 288);
 
-  wCtx.strokeStyle = '#2c384a';
+  // Vent louvers inside upper bay
+  wCtx.fillStyle = '#080b10';
+  for (let v = 0; v < 5; v++) {
+    wCtx.fillRect(44, 96 + v * 16, 172, 7);
+    wCtx.fillRect(296, 96 + v * 16, 172, 7);
+  }
+
+  wCtx.strokeStyle = '#3a4a61';
   wCtx.lineWidth = 4;
   wCtx.strokeRect(24, 28, 212, 288);
   wCtx.strokeRect(276, 28, 212, 288);
 
-  wCtx.fillStyle = '#0d1218';
+  // Kickplate + warning dado rail
+  wCtx.fillStyle = '#0c1118';
   wCtx.fillRect(0, 356, 512, 156);
-  wCtx.fillStyle = '#4a3212';
-  wCtx.fillRect(0, 352, 512, 14);
+  wCtx.fillStyle = '#925d15';
+  wCtx.fillRect(0, 348, 512, 16);
+  wCtx.fillStyle = '#141922';
+  for (let hx = 0; hx < 512; hx += 36) {
+    wCtx.fillRect(hx, 348, 16, 16);
+  }
 
-  wCtx.fillStyle = '#242c38';
-  wCtx.fillRect(248, 0, 18, 512);
-  wCtx.fillStyle = 'rgba(170,185,205,0.18)';
+  // Structural seam column + stencil markings
+  wCtx.fillStyle = '#293445';
+  wCtx.fillRect(246, 0, 20, 512);
+  wCtx.fillStyle = 'rgba(200,218,240,0.24)';
   wCtx.font = 'bold 22px monospace';
-  wCtx.fillText('J-2011', 40, 64);
-  wCtx.fillText('DECK-04', 296, 64);
+  wCtx.fillText('J-2011', 42, 66);
+  wCtx.fillText('DECK-04', 298, 66);
 
-  // Rivets
-  wCtx.fillStyle = '#404f63';
+  // Steel rivets with shadow rings
   for (let i = 0; i < 16; i++) {
     const px = 40 + i * 27;
-    const py = 320;
+    const py = 324;
+    wCtx.fillStyle = '#090d12';
     wCtx.beginPath();
-    wCtx.arc(px, py, 4, 0, Math.PI * 2);
+    wCtx.arc(px, py + 1, 5, 0, Math.PI * 2);
+    wCtx.fill();
+    wCtx.fillStyle = '#536782';
+    wCtx.beginPath();
+    wCtx.arc(px, py, 3.8, 0, Math.PI * 2);
     wCtx.fill();
   }
 
-  for (let i = 0; i < 55; i++) {
+  // Edge scuffing & vertical grime streaks
+  for (let i = 0; i < 75; i++) {
     const sx = Math.random() * 512;
     const sy = Math.random() * 480;
-    const grad = wCtx.createLinearGradient(sx, sy, sx, sy + 72);
-    grad.addColorStop(0, 'rgba(0,0,0,0.3)');
+    const grad = wCtx.createLinearGradient(sx, sy, sx, sy + 76);
+    grad.addColorStop(0, 'rgba(0,0,0,0.36)');
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     wCtx.fillStyle = grad;
-    wCtx.fillRect(sx, sy, 2 + Math.random() * 4, 60);
+    wCtx.fillRect(sx, sy, 2 + Math.random() * 4.5, 64);
   }
   wCtx.restore();
 
@@ -338,12 +372,17 @@ export function createProceduralTextures(
   cCtx.scale(cScale, cScale);
   cCtx.fillStyle = '#0b0e14';
   cCtx.fillRect(0, 0, 256, 256);
-  cCtx.fillStyle = '#141a24';
   for (let i = 0; i < 5; i++) {
+    cCtx.fillStyle = '#161e2b';
     cCtx.fillRect(0, i * 52 + 8, 256, 40);
+    cCtx.fillStyle = '#263347';
+    cCtx.fillRect(0, i * 52 + 8, 256, 3);
   }
-  cCtx.fillStyle = '#05070a';
-  cCtx.fillRect(112, 0, 32, 256);
+  cCtx.fillStyle = '#05070b';
+  cCtx.fillRect(108, 0, 40, 256);
+  cCtx.fillStyle = '#222d3d';
+  cCtx.fillRect(114, 0, 6, 256);
+  cCtx.fillRect(136, 0, 6, 256);
   cCtx.restore();
 
   const ceilingColor = new THREE.CanvasTexture(ceilCanvas);

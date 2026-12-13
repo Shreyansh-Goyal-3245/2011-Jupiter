@@ -16,7 +16,10 @@ export interface KeyEnemyRig {
 
 export interface WeaponViewmodelRig {
   group: THREE.Group;
-  muzzleFlash: THREE.Mesh;
+  bodyGroup: THREE.Group;
+  slideOrBolt: THREE.Object3D;
+  magGroup: THREE.Group;
+  muzzleFlash: THREE.Group;
 }
 
 export interface FlashlightViewmodelRig {
@@ -120,8 +123,8 @@ export function getSharedMaterials() {
     batteryGlow: new THREE.MeshStandardMaterial({
       color: 0xfacc15,
       emissive: 0xeab308,
-      emissiveIntensity: 1.2,
-      roughness: 0.25,
+      emissiveIntensity: 0.65,
+      roughness: 0.3,
     }),
     brass: new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.25, metalness: 0.88 }),
     ammoBody: new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.45, metalness: 0.72 }),
@@ -130,39 +133,39 @@ export function getSharedMaterials() {
     sharedBand: new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
       emissive: 0x0284c7,
-      emissiveIntensity: 0.75,
-      roughness: 0.3,
+      emissiveIntensity: 0.5,
+      roughness: 0.35,
     }),
     flashAccent: new THREE.MeshStandardMaterial({
       color: 0xfacc15,
       emissive: 0xeab308,
-      emissiveIntensity: 0.9,
-      roughness: 0.28,
+      emissiveIntensity: 0.45,
+      roughness: 0.32,
     }),
     flashLens: new THREE.MeshStandardMaterial({
       color: 0xfff7cc,
       emissive: 0xfef08a,
-      emissiveIntensity: 1.5,
+      emissiveIntensity: 0.6,
     }),
     goldKey: new THREE.MeshStandardMaterial({
       color: 0xfbbf24,
       emissive: 0xd97706,
-      emissiveIntensity: 0.95,
-      roughness: 0.2,
+      emissiveIntensity: 0.7,
+      roughness: 0.24,
       metalness: 0.9,
     }),
     goldKeyGlow: new THREE.MeshStandardMaterial({
       color: 0xfef08a,
       emissive: 0xfacc15,
-      emissiveIntensity: 1.8,
-      roughness: 0.15,
+      emissiveIntensity: 1.0,
+      roughness: 0.2,
     }),
     cryoBase: new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.5, metalness: 0.7 }),
     cryoGlass: new THREE.MeshPhysicalMaterial({
       color: 0x38bdf8,
       emissive: 0x0c4a6e,
-      emissiveIntensity: 0.45,
-      roughness: 0.15,
+      emissiveIntensity: 0.4,
+      roughness: 0.18,
       metalness: 0.1,
       transparent: true,
       opacity: 0.52,
@@ -171,8 +174,8 @@ export function getSharedMaterials() {
     labGlass: new THREE.MeshPhysicalMaterial({
       color: 0x2dd4bf,
       emissive: 0x115e59,
-      emissiveIntensity: 0.55,
-      roughness: 0.16,
+      emissiveIntensity: 0.45,
+      roughness: 0.18,
       metalness: 0.1,
       transparent: true,
       opacity: 0.54,
@@ -181,8 +184,8 @@ export function getSharedMaterials() {
     reactorCore: new THREE.MeshStandardMaterial({
       color: 0x22d3ee,
       emissive: 0x0891b2,
-      emissiveIntensity: 1.5,
-      roughness: 0.2,
+      emissiveIntensity: 0.95,
+      roughness: 0.24,
       metalness: 0.3,
     }),
     bunkFrame: new THREE.MeshStandardMaterial({ color: 0x263140, roughness: 0.52, metalness: 0.72 }),
@@ -201,7 +204,7 @@ export function getSharedMaterials() {
     rackAccent: new THREE.MeshStandardMaterial({
       color: 0xef4444,
       emissive: 0xdc2626,
-      emissiveIntensity: 0.9,
+      emissiveIntensity: 0.65,
     }),
     lockerDoor: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.72 }),
     lockerTrim: new THREE.MeshStandardMaterial({
@@ -446,121 +449,590 @@ export function createKeyEnemyModel(contactShadowTex: THREE.Texture): KeyEnemyRi
 export function createWeaponViewmodel(weapon: WeaponId): WeaponViewmodelRig {
   const m = getSharedMaterials();
   const group = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  group.add(bodyGroup);
 
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: weapon === 'rifle' ? 0x38bdf8 : weapon === 'smg' ? 0xf59e0b : 0xe2e8f0,
-    emissive: weapon === 'rifle' ? 0x0ea5e9 : weapon === 'smg' ? 0xd97706 : 0x64748b,
-    emissiveIntensity: 0.75,
-    roughness: 0.3,
-    metalness: 0.5,
+  const sightGlowMat = new THREE.MeshStandardMaterial({
+    color: weapon === 'rifle' ? 0x38bdf8 : weapon === 'smg' ? 0xf59e0b : 0x34d399,
+    emissive: weapon === 'rifle' ? 0x0ea5e9 : weapon === 'smg' ? 0xd97706 : 0x10b981,
+    emissiveIntensity: 1.45,
+    roughness: 0.2,
+    metalness: 0.3,
   });
+  const brushedAlloyMat = new THREE.MeshStandardMaterial({
+    color: 0x475569,
+    roughness: 0.28,
+    metalness: 0.88,
+  });
+  const darkPolymerMat = m.polymer;
+  const rubberGripMat = new THREE.MeshStandardMaterial({
+    color: 0x171b22,
+    roughness: 0.92,
+    metalness: 0.05,
+  });
+
+  let slideOrBolt: THREE.Object3D;
+  const magGroup = new THREE.Group();
 
   if (weapon === 'pistol') {
-    const slide = new THREE.Mesh(
-      sharedGeo('wpn_pistol_slide', () => new THREE.BoxGeometry(0.055, 0.065, 0.28)),
-      m.gunMetal
-    );
-    slide.position.set(0, 0.02, -0.06);
+    // 1. Tactical Lower Frame + Underbarrel Rail + Laser Module
     const frame = new THREE.Mesh(
-      sharedGeo('wpn_pistol_frame', () => new THREE.BoxGeometry(0.05, 0.04, 0.24)),
-      m.polymer
+      sharedGeo('wpn_p_frame', () => new THREE.BoxGeometry(0.044, 0.032, 0.24)),
+      darkPolymerMat
     );
-    frame.position.set(0, -0.025, -0.04);
+    frame.position.set(0, -0.016, -0.045);
+
+    const dustCover = new THREE.Mesh(
+      sharedGeo('wpn_p_dust', () => new THREE.BoxGeometry(0.038, 0.022, 0.11)),
+      brushedAlloyMat
+    );
+    dustCover.position.set(0, -0.024, -0.11);
+
+    const lamBox = new THREE.Mesh(
+      sharedGeo('wpn_p_lam', () => new THREE.BoxGeometry(0.032, 0.026, 0.068)),
+      m.darkSteel
+    );
+    lamBox.position.set(0, -0.042, -0.115);
+
+    const lamLens = new THREE.Mesh(
+      sharedGeo('wpn_p_lamlens', () => new THREE.CylinderGeometry(0.008, 0.008, 0.008, 8)),
+      m.rackAccent
+    );
+    lamLens.rotation.x = Math.PI / 2;
+    lamLens.position.set(0, -0.042, -0.151);
+
+    // 2. Stippled Ergonomic Grip + Flared Magwell + Trigger Assembly
     const grip = new THREE.Mesh(
-      sharedGeo('wpn_pistol_grip', () => new THREE.BoxGeometry(0.046, 0.13, 0.075)),
+      sharedGeo('wpn_p_grip', () => new THREE.BoxGeometry(0.04, 0.128, 0.068)),
+      rubberGripMat
+    );
+    grip.position.set(0, -0.082, 0.048);
+    grip.rotation.x = 0.24;
+
+    const backstrap = new THREE.Mesh(
+      sharedGeo('wpn_p_bstrap', () => new THREE.BoxGeometry(0.032, 0.11, 0.02)),
+      brushedAlloyMat
+    );
+    backstrap.position.set(0, -0.078, 0.082);
+    backstrap.rotation.x = 0.24;
+
+    const magwell = new THREE.Mesh(
+      sharedGeo('wpn_p_magwell', () => new THREE.BoxGeometry(0.046, 0.016, 0.076)),
+      m.gunMetal
+    );
+    magwell.position.set(0, -0.14, 0.063);
+    magwell.rotation.x = 0.24;
+
+    const guardBot = new THREE.Mesh(
+      sharedGeo('wpn_p_tguard_b', () => new THREE.BoxGeometry(0.014, 0.01, 0.058)),
+      darkPolymerMat
+    );
+    guardBot.position.set(0, -0.056, -0.022);
+    const guardFront = new THREE.Mesh(
+      sharedGeo('wpn_p_tguard_f', () => new THREE.BoxGeometry(0.014, 0.032, 0.01)),
+      darkPolymerMat
+    );
+    guardFront.position.set(0, -0.04, -0.048);
+    const trigger = new THREE.Mesh(
+      sharedGeo('wpn_p_trig', () => new THREE.BoxGeometry(0.007, 0.024, 0.01)),
+      m.brass
+    );
+    trigger.position.set(0, -0.038, -0.012);
+    trigger.rotation.x = 0.35;
+
+    // 3. Removable Magazine Group
+    const magTube = new THREE.Mesh(
+      sharedGeo('wpn_p_magtube', () => new THREE.BoxGeometry(0.03, 0.11, 0.048)),
+      m.gunMetal
+    );
+    magTube.position.set(0, -0.088, 0.051);
+    magTube.rotation.x = 0.24;
+    const magPad = new THREE.Mesh(
+      sharedGeo('wpn_p_magpad', () => new THREE.BoxGeometry(0.042, 0.016, 0.064)),
+      m.brass
+    );
+    magPad.position.set(0, -0.15, 0.066);
+    magPad.rotation.x = 0.24;
+    magGroup.add(magTube, magPad);
+
+    // 4. Outer Barrel & Muzzle Compensator
+    const barrel = new THREE.Mesh(
+      sharedGeo('wpn_p_barrel', () => new THREE.CylinderGeometry(0.011, 0.011, 0.24, 10)),
+      m.brass
+    );
+    barrel.rotation.x = Math.PI / 2;
+    barrel.position.set(0, 0.016, -0.085);
+
+    const comp = new THREE.Mesh(
+      sharedGeo('wpn_p_comp', () => new THREE.BoxGeometry(0.042, 0.046, 0.044)),
+      m.darkSteel
+    );
+    comp.position.set(0, 0.01, -0.205);
+
+    // 5. Reciprocating Slide Assembly + Rear Serrations + Tritium Iron Sights
+    const slideGroup = new THREE.Group();
+    const slideMain = new THREE.Mesh(
+      sharedGeo('wpn_p_slide', () => new THREE.BoxGeometry(0.048, 0.044, 0.265)),
+      m.gunMetal
+    );
+    slideMain.position.set(0, 0.018, -0.045);
+
+    const slideTop = new THREE.Mesh(
+      sharedGeo('wpn_p_slidetop', () => new THREE.BoxGeometry(0.038, 0.012, 0.255)),
+      brushedAlloyMat
+    );
+    slideTop.position.set(0, 0.042, -0.045);
+
+    const ejectionPort = new THREE.Mesh(
+      sharedGeo('wpn_p_eject', () => new THREE.BoxGeometry(0.01, 0.022, 0.062)),
       m.polymer
     );
-    grip.position.set(0, -0.095, 0.05);
-    grip.rotation.x = 0.22;
-    const sight = new THREE.Mesh(
-      sharedGeo('wpn_pistol_sight', () => new THREE.BoxGeometry(0.014, 0.014, 0.02)),
-      accentMat
+    ejectionPort.position.set(0.022, 0.026, -0.055);
+
+    for (let s = 0; s < 4; s++) {
+      const serr = new THREE.Mesh(
+        sharedGeo('wpn_p_serr', () => new THREE.BoxGeometry(0.051, 0.028, 0.006)),
+        m.darkSteel
+      );
+      serr.position.set(0, 0.018, 0.036 + s * 0.012);
+      slideGroup.add(serr);
+    }
+
+    const rearSightL = new THREE.Mesh(
+      sharedGeo('wpn_p_rsight', () => new THREE.BoxGeometry(0.009, 0.014, 0.016)),
+      m.darkSteel
     );
-    sight.position.set(0, 0.058, -0.18);
-    group.add(slide, frame, grip, sight);
+    rearSightL.position.set(-0.011, 0.052, 0.072);
+    const rearSightR = new THREE.Mesh(
+      sharedGeo('wpn_p_rsight', () => new THREE.BoxGeometry(0.009, 0.014, 0.016)),
+      m.darkSteel
+    );
+    rearSightR.position.set(0.011, 0.052, 0.072);
+    const rearGlowL = new THREE.Mesh(
+      sharedGeo('wpn_p_dot', () => new THREE.BoxGeometry(0.004, 0.004, 0.004)),
+      sightGlowMat
+    );
+    rearGlowL.position.set(-0.011, 0.054, 0.081);
+    const rearGlowR = new THREE.Mesh(
+      sharedGeo('wpn_p_dot', () => new THREE.BoxGeometry(0.004, 0.004, 0.004)),
+      sightGlowMat
+    );
+    rearGlowR.position.set(0.011, 0.054, 0.081);
+    const frontPost = new THREE.Mesh(
+      sharedGeo('wpn_p_fsight', () => new THREE.BoxGeometry(0.008, 0.015, 0.016)),
+      m.darkSteel
+    );
+    frontPost.position.set(0, 0.052, -0.165);
+    const frontGlow = new THREE.Mesh(
+      sharedGeo('wpn_p_dot', () => new THREE.BoxGeometry(0.004, 0.004, 0.004)),
+      sightGlowMat
+    );
+    frontGlow.position.set(0, 0.055, -0.156);
+
+    slideGroup.add(
+      slideMain,
+      slideTop,
+      ejectionPort,
+      rearSightL,
+      rearSightR,
+      rearGlowL,
+      rearGlowR,
+      frontPost,
+      frontGlow
+    );
+    slideOrBolt = slideGroup;
+
+    bodyGroup.add(
+      frame,
+      dustCover,
+      lamBox,
+      lamLens,
+      grip,
+      backstrap,
+      magwell,
+      guardBot,
+      guardFront,
+      trigger,
+      barrel,
+      comp,
+      magGroup,
+      slideGroup
+    );
   } else if (weapon === 'rifle') {
-    const receiver = new THREE.Mesh(
-      sharedGeo('wpn_rifle_recv', () => new THREE.BoxGeometry(0.068, 0.09, 0.38)),
-      m.polymer
+    // 1. Machined Upper & Lower Receiver Chassis
+    const upperRecv = new THREE.Mesh(
+      sharedGeo('wpn_r_upper', () => new THREE.BoxGeometry(0.056, 0.058, 0.34)),
+      brushedAlloyMat
     );
-    receiver.position.set(0, 0, -0.08);
+    upperRecv.position.set(0, 0.018, -0.06);
+
+    const lowerRecv = new THREE.Mesh(
+      sharedGeo('wpn_r_lower', () => new THREE.BoxGeometry(0.052, 0.044, 0.25)),
+      darkPolymerMat
+    );
+    lowerRecv.position.set(0, -0.022, -0.04);
+
+    // 2. Ventilated M-LOK Handguard & Top Picatinny Rail
+    const handguard = new THREE.Mesh(
+      sharedGeo('wpn_r_hguard', () => new THREE.BoxGeometry(0.05, 0.054, 0.26)),
+      m.gunMetal
+    );
+    handguard.position.set(0, 0.016, -0.35);
+
+    const gasBlock = new THREE.Mesh(
+      sharedGeo('wpn_r_gas', () => new THREE.BoxGeometry(0.034, 0.04, 0.045)),
+      m.darkSteel
+    );
+    gasBlock.position.set(0, 0.024, -0.49);
+
+    const gasTube = new THREE.Mesh(
+      sharedGeo('wpn_r_gtube', () => new THREE.CylinderGeometry(0.005, 0.005, 0.28, 6)),
+      m.brass
+    );
+    gasTube.rotation.x = Math.PI / 2;
+    gasTube.position.set(0, 0.036, -0.35);
+
+    for (let v = 0; v < 4; v++) {
+      const ventSlot = new THREE.Mesh(
+        sharedGeo('wpn_r_vent', () => new THREE.BoxGeometry(0.053, 0.014, 0.032)),
+        m.polymer
+      );
+      ventSlot.position.set(0, 0.018, -0.25 - v * 0.052);
+      bodyGroup.add(ventSlot);
+    }
+
+    const topRail = new THREE.Mesh(
+      sharedGeo('wpn_r_rail', () => new THREE.BoxGeometry(0.028, 0.012, 0.56)),
+      m.darkSteel
+    );
+    topRail.position.set(0, 0.05, -0.18);
+
+    // 3. Fluted Heavy Barrel + 3-Prong Flash Hider
     const barrel = new THREE.Mesh(
-      sharedGeo('wpn_rifle_barrel', () => new THREE.CylinderGeometry(0.016, 0.018, 0.36, 8)),
+      sharedGeo('wpn_r_barrel', () => new THREE.CylinderGeometry(0.014, 0.016, 0.34, 10)),
       m.gunMetal
     );
     barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.015, -0.42);
-    const shroud = new THREE.Mesh(
-      sharedGeo('wpn_rifle_shroud', () => new THREE.BoxGeometry(0.055, 0.06, 0.24)),
-      m.gunMetal
+    barrel.position.set(0, 0.015, -0.46);
+
+    const flashHider = new THREE.Mesh(
+      sharedGeo('wpn_r_fhider', () => new THREE.CylinderGeometry(0.021, 0.017, 0.062, 6)),
+      m.darkSteel
     );
-    shroud.position.set(0, 0.012, -0.34);
-    const mag = new THREE.Mesh(
-      sharedGeo('wpn_rifle_mag', () => new THREE.BoxGeometry(0.042, 0.15, 0.07)),
-      m.gunMetal
+    flashHider.rotation.x = Math.PI / 2;
+    flashHider.position.set(0, 0.015, -0.64);
+
+    // 4. Telescoping Carbine Stock + Buffer Tube + Rubber Buttpad
+    const bufferTube = new THREE.Mesh(
+      sharedGeo('wpn_r_btube', () => new THREE.CylinderGeometry(0.018, 0.018, 0.19, 8)),
+      brushedAlloyMat
     );
-    mag.position.set(0, -0.1, -0.12);
-    mag.rotation.x = -0.18;
-    const rail = new THREE.Mesh(
-      sharedGeo('wpn_rifle_rail', () => new THREE.BoxGeometry(0.036, 0.026, 0.14)),
-      accentMat
+    bufferTube.rotation.x = Math.PI / 2;
+    bufferTube.position.set(0, 0.014, 0.18);
+
+    const stockBody = new THREE.Mesh(
+      sharedGeo('wpn_r_stock', () => new THREE.BoxGeometry(0.044, 0.098, 0.16)),
+      darkPolymerMat
     );
-    rail.position.set(0, 0.058, -0.1);
+    stockBody.position.set(0, -0.012, 0.22);
+
+    const buttPad = new THREE.Mesh(
+      sharedGeo('wpn_r_bpad', () => new THREE.BoxGeometry(0.048, 0.118, 0.024)),
+      rubberGripMat
+    );
+    buttPad.position.set(0, -0.016, 0.305);
+
+    // 5. Pistol Grip + Angled Foregrip + Trigger
     const grip = new THREE.Mesh(
-      sharedGeo('wpn_rifle_grip', () => new THREE.BoxGeometry(0.048, 0.12, 0.065)),
-      m.polymer
+      sharedGeo('wpn_r_grip', () => new THREE.BoxGeometry(0.038, 0.112, 0.056)),
+      rubberGripMat
     );
-    grip.position.set(0, -0.09, 0.06);
-    grip.rotation.x = 0.2;
-    group.add(receiver, barrel, shroud, mag, rail, grip);
+    grip.position.set(0, -0.078, 0.055);
+    grip.rotation.x = 0.24;
+
+    const foregrip = new THREE.Mesh(
+      sharedGeo('wpn_r_fgrip', () => new THREE.CylinderGeometry(0.015, 0.018, 0.09, 8)),
+      rubberGripMat
+    );
+    foregrip.position.set(0, -0.046, -0.34);
+    foregrip.rotation.x = -0.18;
+
+    const rTrigger = new THREE.Mesh(
+      sharedGeo('wpn_r_trig', () => new THREE.BoxGeometry(0.008, 0.024, 0.01)),
+      m.brass
+    );
+    rTrigger.position.set(0, -0.048, 0.008);
+    rTrigger.rotation.x = 0.3;
+
+    // 6. Curved Ribbed Magazine Group with Witness Strip
+    const magUpper = new THREE.Mesh(
+      sharedGeo('wpn_r_mag1', () => new THREE.BoxGeometry(0.036, 0.088, 0.068)),
+      m.gunMetal
+    );
+    magUpper.position.set(0, -0.068, -0.115);
+    magUpper.rotation.x = -0.1;
+    const magLower = new THREE.Mesh(
+      sharedGeo('wpn_r_mag2', () => new THREE.BoxGeometry(0.034, 0.088, 0.066)),
+      m.darkSteel
+    );
+    magLower.position.set(0, -0.145, -0.132);
+    magLower.rotation.x = -0.26;
+    const magStripe = new THREE.Mesh(
+      sharedGeo('wpn_r_magstr', () => new THREE.BoxGeometry(0.038, 0.016, 0.068)),
+      sightGlowMat
+    );
+    magStripe.position.set(0, -0.135, -0.129);
+    magStripe.rotation.x = -0.26;
+    magGroup.add(magUpper, magLower, magStripe);
+
+    // 7. Hooded Holographic Sight + Magnifier Ring
+    const holoBase = new THREE.Mesh(
+      sharedGeo('wpn_r_holobase', () => new THREE.BoxGeometry(0.042, 0.018, 0.082)),
+      m.darkSteel
+    );
+    holoBase.position.set(0, 0.064, -0.085);
+    const holoHoodL = new THREE.Mesh(
+      sharedGeo('wpn_r_holowall', () => new THREE.BoxGeometry(0.007, 0.038, 0.066)),
+      brushedAlloyMat
+    );
+    holoHoodL.position.set(-0.018, 0.088, -0.085);
+    const holoHoodR = new THREE.Mesh(
+      sharedGeo('wpn_r_holowall', () => new THREE.BoxGeometry(0.007, 0.038, 0.066)),
+      brushedAlloyMat
+    );
+    holoHoodR.position.set(0.018, 0.088, -0.085);
+    const holoRoof = new THREE.Mesh(
+      sharedGeo('wpn_r_holoroof', () => new THREE.BoxGeometry(0.044, 0.007, 0.066)),
+      brushedAlloyMat
+    );
+    holoRoof.position.set(0, 0.108, -0.085);
+    const holoDot = new THREE.Mesh(
+      sharedGeo('wpn_r_reticle', () => new THREE.BoxGeometry(0.005, 0.005, 0.004)),
+      sightGlowMat
+    );
+    holoDot.position.set(0, 0.088, -0.085);
+
+    // 8. Reciprocating Side Bolt Carrier & Charging Handle
+    const boltGroup = new THREE.Group();
+    const boltCarrier = new THREE.Mesh(
+      sharedGeo('wpn_r_bolt', () => new THREE.BoxGeometry(0.012, 0.022, 0.082)),
+      m.brass
+    );
+    boltCarrier.position.set(0.026, 0.024, -0.07);
+    const chargeHandle = new THREE.Mesh(
+      sharedGeo('wpn_r_chandle', () => new THREE.BoxGeometry(0.028, 0.01, 0.014)),
+      m.darkSteel
+    );
+    chargeHandle.position.set(-0.034, 0.03, -0.145);
+    boltGroup.add(boltCarrier, chargeHandle);
+    slideOrBolt = boltGroup;
+
+    bodyGroup.add(
+      upperRecv,
+      lowerRecv,
+      handguard,
+      gasBlock,
+      gasTube,
+      topRail,
+      barrel,
+      flashHider,
+      bufferTube,
+      stockBody,
+      buttPad,
+      grip,
+      foregrip,
+      rTrigger,
+      magGroup,
+      holoBase,
+      holoHoodL,
+      holoHoodR,
+      holoRoof,
+      holoDot,
+      boltGroup
+    );
   } else {
-    const body = new THREE.Mesh(
-      sharedGeo('wpn_smg_body', () => new THREE.BoxGeometry(0.062, 0.082, 0.28)),
-      m.polymer
+    // COMPACT FUTURISTIC SMG (Distinct Tall Submachine Silhouette + Suppressor + Stick Mag)
+    const upperChassis = new THREE.Mesh(
+      sharedGeo('wpn_s_upper', () => new THREE.BoxGeometry(0.052, 0.068, 0.27)),
+      brushedAlloyMat
     );
-    body.position.set(0, 0, -0.06);
-    const barrel = new THREE.Mesh(
-      sharedGeo('wpn_smg_barrel', () => new THREE.CylinderGeometry(0.015, 0.015, 0.16, 8)),
+    upperChassis.position.set(0, 0.012, -0.065);
+
+    const lowerBody = new THREE.Mesh(
+      sharedGeo('wpn_s_lower', () => new THREE.BoxGeometry(0.048, 0.042, 0.22)),
+      darkPolymerMat
+    );
+    lowerBody.position.set(0, -0.034, -0.04);
+
+    // Integrally Suppressed Shroud + Muzzle Collar
+    const shroud = new THREE.Mesh(
+      sharedGeo('wpn_s_shroud', () => new THREE.CylinderGeometry(0.024, 0.024, 0.16, 10)),
+      m.darkSteel
+    );
+    shroud.rotation.x = Math.PI / 2;
+    shroud.position.set(0, 0.014, -0.275);
+
+    const shroudCollar = new THREE.Mesh(
+      sharedGeo('wpn_s_scollar', () => new THREE.CylinderGeometry(0.028, 0.028, 0.024, 10)),
+      brushedAlloyMat
+    );
+    shroudCollar.rotation.x = Math.PI / 2;
+    shroudCollar.position.set(0, 0.014, -0.215);
+
+    const innerBarrel = new THREE.Mesh(
+      sharedGeo('wpn_s_barrel', () => new THREE.CylinderGeometry(0.011, 0.011, 0.06, 8)),
       m.gunMetal
     );
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.01, -0.26);
-    const mag = new THREE.Mesh(
-      sharedGeo('wpn_smg_mag', () => new THREE.BoxGeometry(0.036, 0.18, 0.045)),
-      m.gunMetal
+    innerBarrel.rotation.x = Math.PI / 2;
+    innerBarrel.position.set(0, 0.014, -0.365);
+
+    // Rear Folding Wireframe Stock
+    const stockHinge = new THREE.Mesh(
+      sharedGeo('wpn_s_hinge', () => new THREE.BoxGeometry(0.044, 0.056, 0.03)),
+      m.darkSteel
     );
-    mag.position.set(0, -0.12, -0.12);
-    mag.rotation.x = 0.12;
-    const sight = new THREE.Mesh(
-      sharedGeo('wpn_smg_sight', () => new THREE.BoxGeometry(0.028, 0.024, 0.06)),
-      accentMat
+    stockHinge.position.set(0, 0.008, 0.085);
+
+    const stockArmTop = new THREE.Mesh(
+      sharedGeo('wpn_s_arm', () => new THREE.CylinderGeometry(0.006, 0.006, 0.16, 6)),
+      brushedAlloyMat
     );
-    sight.position.set(0, 0.052, -0.06);
+    stockArmTop.rotation.x = Math.PI / 2;
+    stockArmTop.position.set(-0.014, 0.024, 0.168);
+
+    const stockArmBot = new THREE.Mesh(
+      sharedGeo('wpn_s_arm', () => new THREE.CylinderGeometry(0.006, 0.006, 0.16, 6)),
+      brushedAlloyMat
+    );
+    stockArmBot.rotation.x = Math.PI / 2;
+    stockArmBot.position.set(-0.014, -0.016, 0.168);
+
+    const stockPlate = new THREE.Mesh(
+      sharedGeo('wpn_s_splate', () => new THREE.BoxGeometry(0.032, 0.088, 0.02)),
+      rubberGripMat
+    );
+    stockPlate.position.set(-0.006, -0.004, 0.248);
+
+    // Compact Grip + Forward Vertical Handstop
     const grip = new THREE.Mesh(
-      sharedGeo('wpn_smg_grip', () => new THREE.BoxGeometry(0.045, 0.11, 0.06)),
-      m.polymer
+      sharedGeo('wpn_s_grip', () => new THREE.BoxGeometry(0.038, 0.108, 0.052)),
+      rubberGripMat
     );
-    grip.position.set(0, -0.085, 0.04);
-    grip.rotation.x = 0.18;
-    group.add(body, barrel, mag, sight, grip);
+    grip.position.set(0, -0.086, 0.038);
+    grip.rotation.x = 0.2;
+
+    const handStop = new THREE.Mesh(
+      sharedGeo('wpn_s_hstop', () => new THREE.BoxGeometry(0.03, 0.055, 0.032)),
+      rubberGripMat
+    );
+    handStop.position.set(0, -0.048, -0.175);
+    handStop.rotation.x = -0.15;
+
+    // Forward-Canted Extended Stick Magazine Group
+    const stickMag = new THREE.Mesh(
+      sharedGeo('wpn_s_mag', () => new THREE.BoxGeometry(0.028, 0.2, 0.038)),
+      m.gunMetal
+    );
+    stickMag.position.set(0, -0.125, -0.105);
+    stickMag.rotation.x = 0.14;
+    const stickPad = new THREE.Mesh(
+      sharedGeo('wpn_s_magpad', () => new THREE.BoxGeometry(0.036, 0.018, 0.046)),
+      sightGlowMat
+    );
+    stickPad.position.set(0, -0.222, -0.091);
+    stickPad.rotation.x = 0.14;
+    magGroup.add(stickMag, stickPad);
+
+    // Low-Profile Amber Reflex Optic
+    const opticMount = new THREE.Mesh(
+      sharedGeo('wpn_s_optm', () => new THREE.BoxGeometry(0.034, 0.012, 0.068)),
+      m.darkSteel
+    );
+    opticMount.position.set(0, 0.05, -0.05);
+    const opticRing = new THREE.Mesh(
+      sharedGeo('wpn_s_optr', () => new THREE.TorusGeometry(0.018, 0.0045, 6, 12)),
+      brushedAlloyMat
+    );
+    opticRing.position.set(0, 0.072, -0.05);
+    const opticDot = new THREE.Mesh(
+      sharedGeo('wpn_s_optd', () => new THREE.BoxGeometry(0.004, 0.004, 0.004)),
+      sightGlowMat
+    );
+    opticDot.position.set(0, 0.072, -0.05);
+
+    // Reciprocating Side Bolt Knob
+    const boltGroup = new THREE.Group();
+    const sideBolt = new THREE.Mesh(
+      sharedGeo('wpn_s_bolt', () => new THREE.BoxGeometry(0.014, 0.018, 0.05)),
+      m.brass
+    );
+    sideBolt.position.set(0.026, 0.02, -0.07);
+    const boltKnob = new THREE.Mesh(
+      sharedGeo('wpn_s_knob', () => new THREE.CylinderGeometry(0.006, 0.006, 0.024, 6)),
+      brushedAlloyMat
+    );
+    boltKnob.rotation.z = Math.PI / 2;
+    boltKnob.position.set(-0.034, 0.02, -0.11);
+    boltGroup.add(sideBolt, boltKnob);
+    slideOrBolt = boltGroup;
+
+    bodyGroup.add(
+      upperChassis,
+      lowerBody,
+      shroud,
+      shroudCollar,
+      innerBarrel,
+      stockHinge,
+      stockArmTop,
+      stockArmBot,
+      stockPlate,
+      grip,
+      handStop,
+      magGroup,
+      opticMount,
+      opticRing,
+      opticDot,
+      boltGroup
+    );
   }
 
-  const muzzleFlashMat = new THREE.MeshBasicMaterial({
+  // 4-Fin Cross-Star Muzzle Flash + Inner Core
+  const muzzleFlash = new THREE.Group();
+  const flashMat = new THREE.MeshBasicMaterial({
     color: 0xffd27d,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.92,
     depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
   });
-  const muzzleFlash = new THREE.Mesh(
-    sharedGeo('wpn_muzzle_cone', () => new THREE.ConeGeometry(0.06, 0.22, 6)),
-    muzzleFlashMat
+  const flashCoreMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.95,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const finGeo = sharedGeo('wpn_flash_fin', () => new THREE.PlaneGeometry(0.16, 0.06));
+  for (let i = 0; i < 4; i++) {
+    const fin = new THREE.Mesh(finGeo, flashMat);
+    fin.rotation.y = Math.PI / 2;
+    fin.rotation.x = (i * Math.PI) / 4;
+    fin.position.z = -0.06;
+    muzzleFlash.add(fin);
+  }
+  const coreCone = new THREE.Mesh(
+    sharedGeo('wpn_muzzle_core', () => new THREE.ConeGeometry(0.042, 0.16, 6)),
+    flashCoreMat
   );
-  muzzleFlash.rotation.x = -Math.PI / 2;
-  muzzleFlash.position.set(0, 0.015, weapon === 'rifle' ? -0.66 : weapon === 'smg' ? -0.38 : -0.28);
+  coreCone.rotation.x = -Math.PI / 2;
+  coreCone.position.z = -0.07;
+  muzzleFlash.add(coreCone);
+  muzzleFlash.position.set(0, 0.015, weapon === 'rifle' ? -0.68 : weapon === 'smg' ? -0.4 : -0.24);
   muzzleFlash.visible = false;
-  group.add(muzzleFlash);
+  bodyGroup.add(muzzleFlash);
 
-  return { group, muzzleFlash };
+  return { group, bodyGroup, slideOrBolt, magGroup, muzzleFlash };
 }
 
 export function createFlashlightViewmodel(): FlashlightViewmodelRig {
@@ -575,38 +1047,64 @@ export function createFlashlightViewmodel(): FlashlightViewmodelRig {
   });
 
   const handle = new THREE.Mesh(
-    sharedGeo('vm_fl_handle', () => new THREE.CylinderGeometry(0.032, 0.03, 0.24, 10)),
+    sharedGeo('vm_fl_handle', () => new THREE.CylinderGeometry(0.031, 0.029, 0.24, 12)),
     m.polymer
   );
   handle.rotation.x = Math.PI / 2;
   handle.position.set(0, 0, -0.04);
 
+  // Knurled grip rings
+  const gripRingGeo = sharedGeo('vm_fl_gring', () => new THREE.TorusGeometry(0.031, 0.004, 6, 12));
+  for (let i = 0; i < 4; i++) {
+    const gr = new THREE.Mesh(gripRingGeo, m.darkSteel);
+    gr.position.set(0, 0, 0.03 - i * 0.036);
+    group.add(gr);
+  }
+
+  const tailCap = new THREE.Mesh(
+    sharedGeo('vm_fl_tail', () => new THREE.CylinderGeometry(0.033, 0.031, 0.03, 12)),
+    m.darkSteel
+  );
+  tailCap.rotation.x = Math.PI / 2;
+  tailCap.position.set(0, 0, 0.088);
+
   const bezel = new THREE.Mesh(
-    sharedGeo('vm_fl_bezel', () => new THREE.CylinderGeometry(0.048, 0.034, 0.09, 10)),
+    sharedGeo('vm_fl_bezel', () => new THREE.CylinderGeometry(0.049, 0.034, 0.095, 12)),
     m.darkSteel
   );
   bezel.rotation.x = Math.PI / 2;
   bezel.position.set(0, 0, -0.195);
 
+  const rim = new THREE.Mesh(
+    sharedGeo('vm_fl_rim', () => new THREE.TorusGeometry(0.048, 0.006, 6, 14)),
+    m.cabHandle
+  );
+  rim.position.set(0, 0, -0.242);
+
   const ring = new THREE.Mesh(
-    sharedGeo('vm_fl_ring', () => new THREE.CylinderGeometry(0.036, 0.036, 0.025, 10)),
+    sharedGeo('vm_fl_ring', () => new THREE.CylinderGeometry(0.036, 0.036, 0.025, 12)),
     m.flashAccent
   );
   ring.rotation.x = Math.PI / 2;
   ring.position.set(0, 0, -0.145);
 
+  const switchHousing = new THREE.Mesh(
+    sharedGeo('vm_fl_swh', () => new THREE.BoxGeometry(0.024, 0.012, 0.044)),
+    m.darkSteel
+  );
+  switchHousing.position.set(0, 0.031, -0.07);
   const switchBtn = new THREE.Mesh(
-    sharedGeo('vm_fl_switch', () => new THREE.BoxGeometry(0.018, 0.016, 0.032)),
+    sharedGeo('vm_fl_switch', () => new THREE.BoxGeometry(0.016, 0.014, 0.026)),
     m.rackAccent
   );
-  switchBtn.position.set(0, 0.034, -0.07);
+  switchBtn.position.set(0, 0.038, -0.07);
 
   const lens = new THREE.Mesh(
-    sharedGeo('vm_fl_lens', () => new THREE.CircleGeometry(0.041, 10)),
+    sharedGeo('vm_fl_lens', () => new THREE.CircleGeometry(0.042, 12)),
     lensMat
   );
   lens.rotation.y = Math.PI;
-  lens.position.set(0, 0, -0.242);
+  lens.position.set(0, 0, -0.243);
 
   const beamGeo = sharedGeo('vm_fl_beam', () => {
     const g = new THREE.ConeGeometry(0.85, 3.6, 12, 1, true);
@@ -625,7 +1123,7 @@ export function createFlashlightViewmodel(): FlashlightViewmodelRig {
   const beamCone = new THREE.Mesh(beamGeo, beamMat);
   beamCone.position.set(0, 0, -0.24);
 
-  group.add(handle, bezel, ring, switchBtn, lens, beamCone);
+  group.add(handle, tailCap, bezel, rim, ring, switchHousing, switchBtn, lens, beamCone);
   return { group, lensMat, beamCone };
 }
 
@@ -638,35 +1136,71 @@ export function createConsumableViewmodel(kind: 'bandage' | 'medkit'): THREE.Gro
       sharedGeo('vm_med_box', () => new THREE.BoxGeometry(0.22, 0.14, 0.16)),
       m.medkitCase
     );
+    const seamBand = new THREE.Mesh(
+      sharedGeo('vm_med_seam', () => new THREE.BoxGeometry(0.226, 0.018, 0.166)),
+      m.darkSteel
+    );
+    const latchL = new THREE.Mesh(
+      sharedGeo('vm_med_latch', () => new THREE.BoxGeometry(0.028, 0.042, 0.016)),
+      m.cabHandle
+    );
+    latchL.position.set(-0.065, 0, 0.084);
+    const latchR = new THREE.Mesh(
+      sharedGeo('vm_med_latch', () => new THREE.BoxGeometry(0.028, 0.042, 0.016)),
+      m.cabHandle
+    );
+    latchR.position.set(0.065, 0, 0.084);
+    const badgeBack = new THREE.Mesh(
+      sharedGeo('vm_med_bback', () => new THREE.BoxGeometry(0.11, 0.11, 0.008)),
+      m.darkSteel
+    );
+    badgeBack.position.set(0, 0.012, 0.082);
     const crossH = new THREE.Mesh(
-      sharedGeo('vm_med_crossH', () => new THREE.BoxGeometry(0.09, 0.025, 0.012)),
+      sharedGeo('vm_med_crossH', () => new THREE.BoxGeometry(0.082, 0.024, 0.012)),
       m.whitePlastic
     );
-    crossH.position.set(0, 0.01, 0.084);
+    crossH.position.set(0, 0.012, 0.086);
     const crossV = new THREE.Mesh(
-      sharedGeo('vm_med_crossV', () => new THREE.BoxGeometry(0.025, 0.09, 0.012)),
+      sharedGeo('vm_med_crossV', () => new THREE.BoxGeometry(0.024, 0.082, 0.012)),
       m.whitePlastic
     );
-    crossV.position.set(0, 0.01, 0.084);
+    crossV.position.set(0, 0.012, 0.086);
     const handle = new THREE.Mesh(
-      sharedGeo('vm_med_handle', () => new THREE.TorusGeometry(0.04, 0.009, 6, 10, Math.PI)),
+      sharedGeo('vm_med_handle', () => new THREE.TorusGeometry(0.042, 0.009, 6, 12, Math.PI)),
       m.darkSteel
     );
     handle.position.set(0, 0.072, 0);
-    group.add(box, crossH, crossV, handle);
+    group.add(box, seamBand, latchL, latchR, badgeBack, crossH, crossV, handle);
     group.rotation.y = -0.35;
   } else {
     const roll = new THREE.Mesh(
-      sharedGeo('vm_ban_roll', () => new THREE.CylinderGeometry(0.065, 0.065, 0.13, 10)),
+      sharedGeo('vm_ban_roll', () => new THREE.CylinderGeometry(0.065, 0.065, 0.135, 14)),
       m.whitePlastic
     );
     roll.rotation.z = 0.25;
+    const innerCore = new THREE.Mesh(
+      sharedGeo('vm_ban_core', () => new THREE.CylinderGeometry(0.022, 0.022, 0.138, 10)),
+      m.cabFrame
+    );
+    innerCore.rotation.z = 0.25;
     const band = new THREE.Mesh(
-      sharedGeo('vm_ban_band', () => new THREE.CylinderGeometry(0.068, 0.068, 0.042, 10)),
+      sharedGeo('vm_ban_band', () => new THREE.CylinderGeometry(0.068, 0.068, 0.044, 14)),
       m.bandageBand
     );
     band.rotation.z = 0.25;
-    group.add(roll, band);
+    const clasp = new THREE.Mesh(
+      sharedGeo('vm_ban_clasp', () => new THREE.BoxGeometry(0.014, 0.036, 0.032)),
+      m.cabHandle
+    );
+    clasp.position.set(0.066, 0, 0.02);
+    clasp.rotation.z = 0.25;
+    const flap = new THREE.Mesh(
+      sharedGeo('vm_ban_flap', () => new THREE.BoxGeometry(0.01, 0.11, 0.055)),
+      m.whitePlastic
+    );
+    flap.position.set(0.062, -0.01, 0.036);
+    flap.rotation.z = 0.25;
+    group.add(roll, innerCore, band, clasp, flap);
   }
 
   return group;
@@ -814,31 +1348,57 @@ export function createDrawerCabinetModel(): DrawerCabinetRig {
     roughness: 0.3,
   });
 
+  // 4 steel leveling feet grounded cleanly at y = 0
+  const footGeo = sharedGeo('cab_foot', () => new THREE.CylinderGeometry(0.045, 0.055, 0.06, 8));
+  [
+    [-0.5, -0.27],
+    [0.5, -0.27],
+    [-0.5, 0.27],
+    [0.5, 0.27],
+  ].forEach(([fx, fz]) => {
+    const foot = new THREE.Mesh(footGeo, m.darkSteel);
+    foot.position.set(fx, 0.03, fz);
+    group.add(foot);
+  });
+
   const body = new THREE.Mesh(
-    sharedGeo('cab_body', () => new THREE.BoxGeometry(1.15, 0.92, 0.68)),
+    sharedGeo('cab_body', () => new THREE.BoxGeometry(1.15, 0.86, 0.68)),
     m.cabFrame
   );
-  body.position.y = 0.46;
+  body.position.y = 0.49;
   body.receiveShadow = true;
   group.add(body);
 
   const counterTop = new THREE.Mesh(
-    sharedGeo('cab_top', () => new THREE.BoxGeometry(1.22, 0.07, 0.74)),
+    sharedGeo('cab_top', () => new THREE.BoxGeometry(1.22, 0.06, 0.74)),
     m.cabDrawer
   );
   counterTop.position.y = 0.94;
   counterTop.receiveShadow = true;
   group.add(counterTop);
 
+  // Lower static storage bay for multi-tier silhouette
+  const lowerBay = new THREE.Mesh(
+    sharedGeo('cab_lower_bay', () => new THREE.BoxGeometry(1.02, 0.3, 0.04)),
+    m.cabDrawer
+  );
+  lowerBay.position.set(0, 0.27, 0.33);
+  const lowerHandle = new THREE.Mesh(
+    sharedGeo('cab_drw_handle', () => new THREE.BoxGeometry(0.32, 0.04, 0.05)),
+    m.cabHandle
+  );
+  lowerHandle.position.set(0, 0.29, 0.355);
+  group.add(lowerBay, lowerHandle);
+
   const led = new THREE.Mesh(
     sharedGeo('cab_led', () => new THREE.BoxGeometry(0.12, 0.03, 0.03)),
     ledMat
   );
-  led.position.set(0.42, 0.84, 0.35);
+  led.position.set(0.42, 0.85, 0.35);
   group.add(led);
 
   const drawerGroup = new THREE.Group();
-  drawerGroup.position.set(0, 0.64, 0.02);
+  drawerGroup.position.set(0, 0.65, 0.02);
   const drawerBox = new THREE.Mesh(
     sharedGeo('cab_drw_box', () => new THREE.BoxGeometry(0.98, 0.26, 0.62)),
     m.cabDrawer
@@ -856,7 +1416,7 @@ export function createDrawerCabinetModel(): DrawerCabinetRig {
   drawerGroup.add(drawerBox, frontFace, handle);
 
   const itemAnchor = new THREE.Object3D();
-  itemAnchor.position.set(0, 0.18, 0.14);
+  itemAnchor.position.set(0, -0.05, 0.1);
   drawerGroup.add(itemAnchor);
 
   group.add(drawerGroup);
@@ -967,39 +1527,54 @@ export function createSupplyPickupModel(type: SupplyType): THREE.Group {
     lens.position.set(0.232, 0.07, 0);
     group.add(body, bezel, accent, lens);
   } else if (type === 'escape_key') {
+    const plinth = new THREE.Mesh(
+      sharedGeo('sup_ekey_plinth', () => new THREE.CylinderGeometry(0.24, 0.27, 0.04, 14)),
+      m.darkSteel
+    );
+    plinth.position.y = 0.02;
+    const pinA = new THREE.Mesh(
+      sharedGeo('sup_ekey_pin', () => new THREE.CylinderGeometry(0.015, 0.018, 0.11, 6)),
+      m.brass
+    );
+    pinA.position.set(-0.08, 0.085, 0);
+    const pinB = new THREE.Mesh(
+      sharedGeo('sup_ekey_pin', () => new THREE.CylinderGeometry(0.015, 0.018, 0.11, 6)),
+      m.brass
+    );
+    pinB.position.set(0.12, 0.085, 0);
     const bow = new THREE.Mesh(
       sharedGeo('sup_ekey_bow', () => new THREE.TorusGeometry(0.13, 0.036, 8, 14)),
       m.goldKey
     );
-    bow.position.set(-0.14, 0.14, 0);
+    bow.position.set(-0.14, 0.16, 0);
     const coreGem = new THREE.Mesh(
       sharedGeo('sup_ekey_gem', () => new THREE.SphereGeometry(0.045, 8, 6)),
       m.goldKeyGlow
     );
-    coreGem.position.set(-0.14, 0.14, 0);
+    coreGem.position.set(-0.14, 0.16, 0);
     const shaft = new THREE.Mesh(
       sharedGeo('sup_ekey_shaft', () => new THREE.CylinderGeometry(0.032, 0.026, 0.34, 8)),
       m.goldKey
     );
     shaft.rotation.z = Math.PI / 2;
-    shaft.position.set(0.12, 0.14, 0);
+    shaft.position.set(0.12, 0.16, 0);
     const t1 = new THREE.Mesh(
       sharedGeo('sup_ekey_t1', () => new THREE.BoxGeometry(0.05, 0.09, 0.036)),
       m.goldKeyGlow
     );
-    t1.position.set(0.24, 0.08, 0);
+    t1.position.set(0.24, 0.1, 0);
     const t2 = new THREE.Mesh(
       sharedGeo('sup_ekey_t2', () => new THREE.BoxGeometry(0.045, 0.065, 0.036)),
       m.goldKeyGlow
     );
-    t2.position.set(0.15, 0.09, 0);
+    t2.position.set(0.15, 0.11, 0);
     const ringGlow = new THREE.Mesh(
-      sharedGeo('sup_ekey_ring', () => new THREE.RingGeometry(0.22, 0.27, 16)),
+      sharedGeo('sup_ekey_ring', () => new THREE.RingGeometry(0.26, 0.31, 16)),
       m.goldKeyGlow
     );
     ringGlow.rotation.x = -Math.PI / 2;
-    ringGlow.position.y = 0.02;
-    group.add(bow, coreGem, shaft, t1, t2, ringGlow);
+    ringGlow.position.y = 0.006;
+    group.add(plinth, pinA, pinB, bow, coreGem, shaft, t1, t2, ringGlow);
   } else {
     const crate = new THREE.Mesh(
       sharedGeo('sup_sh_crate', () => new THREE.BoxGeometry(0.38, 0.2, 0.26)),
@@ -1044,28 +1619,48 @@ export function createMissionStationModel(missionId: MissionId): MissionStationR
   const pipMats: THREE.MeshStandardMaterial[] = [];
 
   if (missionId === 'electrical') {
+    const plinth = new THREE.Mesh(
+      sharedGeo('ms_elec_pln', () => new THREE.BoxGeometry(1.26, 0.1, 0.64)),
+      m.darkSteel
+    );
+    plinth.position.y = 0.05;
     const cabinet = new THREE.Mesh(
-      sharedGeo('ms_elec_cab', () => new THREE.BoxGeometry(1.18, 1.75, 0.56)),
+      sharedGeo('ms_elec_cab', () => new THREE.BoxGeometry(1.18, 1.68, 0.56)),
       m.cabFrame
     );
-    cabinet.position.y = 0.875;
+    cabinet.position.y = 0.94;
     cabinet.receiveShadow = true;
     const header = new THREE.Mesh(
-      sharedGeo('ms_elec_hdr', () => new THREE.BoxGeometry(1.24, 0.14, 0.6)),
+      sharedGeo('ms_elec_hdr', () => new THREE.BoxGeometry(1.26, 0.14, 0.62)),
       m.crateStripe
     );
-    header.position.y = 1.72;
+    header.position.y = 1.76;
+    const bezel = new THREE.Mesh(
+      sharedGeo('ms_elec_bzl', () => new THREE.BoxGeometry(0.94, 0.8, 0.06)),
+      m.bezelDark
+    );
+    bezel.position.set(0, 1.2, 0.27);
     const face = new THREE.Mesh(
-      sharedGeo('ms_elec_face', () => new THREE.BoxGeometry(0.86, 0.72, 0.04)),
+      sharedGeo('ms_elec_face', () => new THREE.BoxGeometry(0.84, 0.68, 0.04)),
       screenMat
     );
-    face.position.set(0, 1.18, 0.28);
+    face.position.set(0, 1.2, 0.295);
+    const sideConduitL = new THREE.Mesh(
+      sharedGeo('ms_elec_cnd', () => new THREE.CylinderGeometry(0.035, 0.035, 1.7, 6)),
+      m.grateBar
+    );
+    sideConduitL.position.set(-0.62, 0.9, 0.12);
+    const sideConduitR = new THREE.Mesh(
+      sharedGeo('ms_elec_cnd', () => new THREE.CylinderGeometry(0.035, 0.035, 1.7, 6)),
+      m.grateBar
+    );
+    sideConduitR.position.set(0.62, 0.9, 0.12);
     const beacon = new THREE.Mesh(
       sharedGeo('ms_elec_bcn', () => new THREE.CylinderGeometry(0.09, 0.11, 0.14, 8)),
       ledMat
     );
-    beacon.position.set(0, 1.86, 0.12);
-    group.add(cabinet, header, face, beacon);
+    beacon.position.set(0, 1.9, 0.12);
+    group.add(plinth, cabinet, header, bezel, face, sideConduitL, sideConduitR, beacon);
 
     const pipGeo = sharedGeo('ms_elec_pip', () => new THREE.BoxGeometry(0.14, 0.08, 0.05));
     for (let i = 0; i < 4; i++) {
@@ -1076,17 +1671,22 @@ export function createMissionStationModel(missionId: MissionId): MissionStationR
       });
       pipMats.push(pMat);
       const pip = new THREE.Mesh(pipGeo, pMat);
-      pip.position.set(-0.27 + i * 0.18, 0.68, 0.28);
+      pip.position.set(-0.27 + i * 0.18, 0.68, 0.29);
       group.add(pip);
     }
   } else if (missionId === 'comms') {
     const desk = new THREE.Mesh(
-      sharedGeo('ms_com_desk', () => new THREE.BoxGeometry(1.55, 0.92, 0.76)),
+      sharedGeo('ms_com_desk', () => new THREE.BoxGeometry(1.56, 0.88, 0.76)),
       m.cabFrame
     );
-    desk.position.y = 0.46;
+    desk.position.y = 0.48;
+    const baseSkirt = new THREE.Mesh(
+      sharedGeo('ms_com_base', () => new THREE.BoxGeometry(1.62, 0.08, 0.8)),
+      m.darkSteel
+    );
+    baseSkirt.position.y = 0.04;
     const back = new THREE.Mesh(
-      sharedGeo('ms_com_back', () => new THREE.BoxGeometry(1.48, 0.82, 0.14)),
+      sharedGeo('ms_com_back', () => new THREE.BoxGeometry(1.48, 0.84, 0.14)),
       m.bezelDark
     );
     back.position.set(0, 1.32, -0.26);
@@ -1095,12 +1695,17 @@ export function createMissionStationModel(missionId: MissionId): MissionStationR
       screenMat
     );
     screen.position.set(0, 1.32, -0.18);
+    const antennaMast = new THREE.Mesh(
+      sharedGeo('ms_com_ant', () => new THREE.CylinderGeometry(0.025, 0.035, 0.45, 6)),
+      m.cabHandle
+    );
+    antennaMast.position.set(0.62, 1.92, -0.26);
     const beacon = new THREE.Mesh(
       sharedGeo('ms_com_bcn', () => new THREE.BoxGeometry(0.9, 0.08, 0.08)),
       ledMat
     );
     beacon.position.set(0, 1.8, -0.22);
-    group.add(desk, back, screen, beacon);
+    group.add(baseSkirt, desk, back, screen, antennaMast, beacon);
 
     const barGeo = sharedGeo('ms_com_bar', () => new THREE.BoxGeometry(0.24, 0.1, 0.05));
     for (let i = 0; i < 3; i++) {
@@ -1111,27 +1716,32 @@ export function createMissionStationModel(missionId: MissionId): MissionStationR
       });
       pipMats.push(pMat);
       const bar = new THREE.Mesh(barGeo, pMat);
-      bar.position.set(-0.34 + i * 0.34, 0.98, 0.04);
+      bar.position.set(-0.34 + i * 0.34, 0.96, 0.04);
       group.add(bar);
     }
   } else {
+    const basePad = new THREE.Mesh(
+      sharedGeo('ms_ext_base', () => new THREE.BoxGeometry(1.06, 0.08, 0.74)),
+      m.cabFrame
+    );
+    basePad.position.y = 0.04;
     const pillar = new THREE.Mesh(
-      sharedGeo('ms_ext_pil', () => new THREE.BoxGeometry(0.92, 1.34, 0.62)),
+      sharedGeo('ms_ext_pil', () => new THREE.BoxGeometry(0.92, 1.28, 0.62)),
       m.darkSteel
     );
-    pillar.position.y = 0.67;
+    pillar.position.y = 0.72;
     const consoleTop = new THREE.Mesh(
       sharedGeo('ms_ext_top', () => new THREE.BoxGeometry(0.84, 0.44, 0.1)),
       screenMat
     );
-    consoleTop.position.set(0, 1.48, 0.12);
+    consoleTop.position.set(0, 1.5, 0.12);
     consoleTop.rotation.x = -0.35;
     const beacon = new THREE.Mesh(
       sharedGeo('ms_ext_bcn', () => new THREE.BoxGeometry(0.54, 0.09, 0.09)),
       ledMat
     );
-    beacon.position.set(0, 1.76, -0.05);
-    group.add(pillar, consoleTop, beacon);
+    beacon.position.set(0, 1.78, -0.05);
+    group.add(basePad, pillar, consoleTop, beacon);
 
     const pistonGeo = sharedGeo('ms_ext_pst', () => new THREE.CylinderGeometry(0.05, 0.05, 0.22, 6));
     for (let i = 0; i < 4; i++) {
@@ -1150,16 +1760,46 @@ export function createMissionStationModel(missionId: MissionId): MissionStationR
   return { group, ledMat, screenMat, pipMats };
 }
 
-export function createSectorSignPlate(tex: THREE.CanvasTexture): THREE.Mesh {
-  const mat = new THREE.MeshStandardMaterial({
-    map: tex,
-    roughness: 0.52,
-    metalness: 0.35,
-  });
-  return new THREE.Mesh(
-    sharedGeo('sector_sign_plate', () => new THREE.BoxGeometry(1.75, 0.76, 0.05)),
-    mat
+export function createSectorSignPlate(tex: THREE.CanvasTexture): THREE.Group {
+  const m = getSharedMaterials();
+  const group = new THREE.Group();
+
+  const housing = new THREE.Mesh(
+    sharedGeo('sector_sign_housing', () => new THREE.BoxGeometry(1.86, 0.84, 0.08)),
+    m.bezelDark
   );
+  const plateMat = new THREE.MeshStandardMaterial({
+    map: tex,
+    roughness: 0.48,
+    metalness: 0.32,
+  });
+  const plateFront = new THREE.Mesh(
+    sharedGeo('sector_sign_face', () => new THREE.PlaneGeometry(1.74, 0.74)),
+    plateMat
+  );
+  plateFront.position.z = 0.042;
+  const plateBack = new THREE.Mesh(
+    sharedGeo('sector_sign_face', () => new THREE.PlaneGeometry(1.74, 0.74)),
+    plateMat
+  );
+  plateBack.rotation.y = Math.PI;
+  plateBack.position.z = -0.042;
+
+  // Dual ceiling gantry struts reaching from sign top (+0.38) up to WALL_HEIGHT (2.28 + 1.52 = 3.80m)
+  const strutGeo = sharedGeo('sector_sign_strut', () => new THREE.CylinderGeometry(0.032, 0.032, 1.18, 8));
+  const strutL = new THREE.Mesh(strutGeo, m.cabHandle);
+  strutL.position.set(-0.74, 0.94, 0);
+  const strutR = new THREE.Mesh(strutGeo, m.cabHandle);
+  strutR.position.set(0.74, 0.94, 0);
+
+  const ceilingBar = new THREE.Mesh(
+    sharedGeo('sector_sign_cbar', () => new THREE.BoxGeometry(1.72, 0.06, 0.16)),
+    m.darkSteel
+  );
+  ceilingBar.position.set(0, 1.49, 0);
+
+  group.add(housing, plateFront, plateBack, strutL, strutR, ceilingBar);
+  return group;
 }
 
 export function createCryoPodModel(): THREE.Group {
@@ -1209,12 +1849,17 @@ export function createLabTankModel(): THREE.Group {
     m.cryoTrim
   );
   cap.position.y = 2.24;
+  const stalk = new THREE.Mesh(
+    sharedGeo('lab_stalk', () => new THREE.CylinderGeometry(0.022, 0.022, 1.88, 6)),
+    m.cryoTrim
+  );
+  stalk.position.y = 1.2;
   const specimen = new THREE.Mesh(
     sharedGeo('lab_specimen', () => new THREE.OctahedronGeometry(0.2, 0)),
     m.sharedBand
   );
   specimen.position.y = 1.22;
-  group.add(base, tank, cap, specimen);
+  group.add(base, tank, cap, stalk, specimen);
   return group;
 }
 
@@ -1272,7 +1917,24 @@ export function createBridgeHoloTableModel(): {
   );
   holoRing.rotation.x = Math.PI / 2;
   holoRing.position.y = 0.86;
-  group.add(pedestal, tableTop, holoRing);
+  const emitterDish = new THREE.Mesh(
+    sharedGeo('holo_dish', () => new THREE.CylinderGeometry(0.32, 0.44, 0.06, 12)),
+    m.sharedBand
+  );
+  emitterDish.position.y = 0.87;
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.16,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const emitterBeam = new THREE.Mesh(
+    sharedGeo('holo_beam', () => new THREE.CylinderGeometry(0.42, 0.22, 0.42, 12, 1, true)),
+    beamMat
+  );
+  emitterBeam.position.y = 1.08;
+  group.add(pedestal, tableTop, holoRing, emitterDish, emitterBeam);
 
   const holoCore = new THREE.Group();
   holoCore.position.y = 1.24;
@@ -1415,11 +2077,21 @@ export function createMedbayGurneyModel(): {
     group.add(leg);
   });
 
-  const ivPole = new THREE.Mesh(
-    sharedGeo('med_iv', () => new THREE.CylinderGeometry(0.025, 0.03, 1.55, 6)),
+  const ivBase = new THREE.Mesh(
+    sharedGeo('med_iv_base', () => new THREE.CylinderGeometry(0.16, 0.2, 0.04, 8)),
     m.medSteel
   );
-  ivPole.position.set(-0.78, 0.92, -0.45);
+  ivBase.position.set(-0.78, 0.02, -0.45);
+  const ivPole = new THREE.Mesh(
+    sharedGeo('med_iv_full', () => new THREE.CylinderGeometry(0.025, 0.03, 1.66, 6)),
+    m.medSteel
+  );
+  ivPole.position.set(-0.78, 0.85, -0.45);
+  const ivArm = new THREE.Mesh(
+    sharedGeo('med_iv_arm', () => new THREE.BoxGeometry(0.06, 0.05, 0.18)),
+    m.medSteel
+  );
+  ivArm.position.set(-0.78, 0.68, -0.37);
   const monitor = new THREE.Mesh(
     sharedGeo('med_mon', () => new THREE.BoxGeometry(0.38, 0.28, 0.14)),
     m.medSteel
@@ -1431,7 +2103,7 @@ export function createMedbayGurneyModel(): {
   );
   vitals.position.set(-0.78, 1.48, -0.34);
 
-  group.add(frame, pad, ivPole, monitor, vitals);
+  group.add(frame, pad, ivBase, ivPole, ivArm, monitor, vitals);
   return { group, screenMat };
 }
 
@@ -1541,24 +2213,78 @@ export function createWeaponRackModel(): THREE.Group {
   const m = getSharedMaterials();
   const group = new THREE.Group();
 
+  const plinth = new THREE.Mesh(
+    sharedGeo('rack_plinth', () => new THREE.BoxGeometry(1.26, 0.08, 0.32)),
+    m.darkSteel
+  );
+  plinth.position.y = 0.04;
   const frame = new THREE.Mesh(
-    sharedGeo('rack_frame', () => new THREE.BoxGeometry(1.2, 1.9, 0.24)),
+    sharedGeo('rack_frame', () => new THREE.BoxGeometry(1.2, 1.84, 0.22)),
     m.rackBody
   );
-  frame.position.y = 0.95;
+  frame.position.y = 1.0;
+  const shelf = new THREE.Mesh(
+    sharedGeo('rack_shelf', () => new THREE.BoxGeometry(1.16, 0.05, 0.28)),
+    m.cabHandle
+  );
+  shelf.position.set(0, 0.44, 0.06);
   const header = new THREE.Mesh(
     sharedGeo('rack_hdr', () => new THREE.BoxGeometry(0.9, 0.06, 0.06)),
     m.rackAccent
   );
-  header.position.set(0, 1.82, 0.13);
-  group.add(frame, header);
+  header.position.set(0, 1.86, 0.12);
+  group.add(plinth, frame, shelf, header);
 
-  const rifleGeo = sharedGeo('rack_gun', () => new THREE.BoxGeometry(0.08, 0.88, 0.14));
+  const recvGeo = sharedGeo('rack_gun_recv', () => new THREE.BoxGeometry(0.065, 0.38, 0.085));
+  const brlGeo = sharedGeo('rack_gun_brl', () => new THREE.CylinderGeometry(0.016, 0.016, 0.4, 8));
+  const stkGeo = sharedGeo('rack_gun_stk', () => new THREE.BoxGeometry(0.055, 0.22, 0.11));
+  const magGeo = sharedGeo('rack_gun_mag', () => new THREE.BoxGeometry(0.04, 0.08, 0.14));
   for (let i = -1; i <= 1; i++) {
-    const rifle = new THREE.Mesh(rifleGeo, m.rackGun);
-    rifle.position.set(i * 0.3, 1.02, 0.14);
-    group.add(rifle);
+    const slotX = i * 0.32;
+    const recv = new THREE.Mesh(recvGeo, m.rackGun);
+    recv.position.set(slotX, 0.92, 0.14);
+    const barrel = new THREE.Mesh(brlGeo, m.cabHandle);
+    barrel.position.set(slotX, 1.31, 0.14);
+    const stock = new THREE.Mesh(stkGeo, m.polymer);
+    stock.position.set(slotX, 0.62, 0.14);
+    const mag = new THREE.Mesh(magGeo, m.gunMetal);
+    mag.position.set(slotX, 0.96, 0.21);
+    group.add(recv, barrel, stock, mag);
   }
+  return group;
+}
+
+export function createBarrelModel(): THREE.Group {
+  const m = getSharedMaterials();
+  const group = new THREE.Group();
+
+  const drum = new THREE.Mesh(
+    sharedGeo('brl_drum', () => new THREE.CylinderGeometry(0.26, 0.26, 0.82, 14)),
+    m.barrelRed
+  );
+  drum.position.y = 0.42;
+
+  const hoopGeo = sharedGeo('brl_hoop', () => new THREE.TorusGeometry(0.262, 0.018, 6, 16));
+  [0.03, 0.28, 0.56, 0.81].forEach((hy) => {
+    const hoop = new THREE.Mesh(hoopGeo, m.darkSteel);
+    hoop.rotation.x = Math.PI / 2;
+    hoop.position.y = hy;
+    group.add(hoop);
+  });
+
+  const band = new THREE.Mesh(
+    sharedGeo('brl_band', () => new THREE.CylinderGeometry(0.264, 0.264, 0.14, 14)),
+    m.crateStripe
+  );
+  band.position.y = 0.42;
+
+  const bung = new THREE.Mesh(
+    sharedGeo('brl_bung', () => new THREE.CylinderGeometry(0.035, 0.035, 0.04, 8)),
+    m.brass
+  );
+  bung.position.set(0.11, 0.84, 0.04);
+
+  group.add(drum, band, bung);
   return group;
 }
 

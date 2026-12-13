@@ -529,6 +529,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
                 </button>
               </div>
             ))}
+            <div className="flex justify-between"><span className="text-slate-400">Mission Minimap</span><span>M / Tab</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Pause Menu</span><span>ESC</span></div>
           </div>
 
@@ -549,6 +550,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
             <div className="flex justify-between"><span className="text-slate-400">Use Active Slot</span><span>{padHints.useItem}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Select Slot (1–3)</span><span>{padHints.slot}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Swap / Drop Item</span><span>{padHints.swapSlot} / {padHints.dropItem}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Mission Minimap</span><span>L3 (Stick Click)</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Pause Menu</span><span>{padHints.pause}</span></div>
           </div>
 
@@ -566,6 +568,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
             <div className="flex justify-between"><span className="text-slate-400">Aim / Jump / Wpn</span><span>Upper Right Pads</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Select Slot (1–3)</span><span>Tap Bottom Bar</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Swap / Drop</span><span>Bottom Bar Buttons</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Mission Minimap</span><span>Tap Top-Right MAP</span></div>
             <div className="text-[10px] text-slate-400 pt-2 border-t border-slate-800 leading-relaxed">
               Touch HUD appears automatically on touch input and hides automatically if you use a Keyboard, Mouse, or Controller.
             </div>
@@ -586,6 +589,11 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
 
 interface PauseMenuProps {
   isLanMatch?: boolean;
+  isOfflineRun?: boolean;
+  canSaveOnline?: boolean;
+  saveStatusMsg?: string | null;
+  onSaveOffline?: () => void;
+  onSaveOnline?: () => void;
   onResume: () => void;
   onRestart: () => void;
   onOpenSettings: () => void;
@@ -596,6 +604,11 @@ interface PauseMenuProps {
 
 export const PauseMenu: React.FC<PauseMenuProps> = ({
   isLanMatch = false,
+  isOfflineRun = false,
+  canSaveOnline = false,
+  saveStatusMsg = null,
+  onSaveOffline,
+  onSaveOnline,
   onResume,
   onRestart,
   onOpenSettings,
@@ -604,30 +617,69 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
   subscribeNav,
 }) => {
   const [focusIdx, setFocusIdx] = useState(0);
+  const showSaveBtn =
+    (isOfflineRun && !isLanMatch && Boolean(onSaveOffline)) ||
+    (isLanMatch && canSaveOnline && Boolean(onSaveOnline));
+
+  const actionIds = [
+    'resume',
+    ...(showSaveBtn ? ['save'] : []),
+    'settings',
+    'controls',
+    ...(!isLanMatch ? ['restart'] : []),
+    'quit',
+  ] as const;
+  const activeAction = actionIds[Math.min(focusIdx, actionIds.length - 1)] ?? 'resume';
 
   useEffect(() => {
+    const count = actionIds.length;
     return subscribeNav((ev) => {
-      if (ev === 'up') setFocusIdx((i) => (i + 4) % 5);
-      else if (ev === 'down') setFocusIdx((i) => (i + 1) % 5);
+      if (ev === 'up') setFocusIdx((i) => (i + count - 1) % count);
+      else if (ev === 'down') setFocusIdx((i) => (i + 1) % count);
       else if (ev === 'back' || ev === 'pause') onResume();
       else if (ev === 'confirm') {
-        if (focusIdx === 0) onResume();
-        else if (focusIdx === 1) onOpenSettings();
-        else if (focusIdx === 2) onOpenControls();
-        else if (focusIdx === 3 && !isLanMatch) onRestart();
+        if (activeAction === 'resume') onResume();
+        else if (activeAction === 'save') {
+          if (isLanMatch) onSaveOnline?.();
+          else onSaveOffline?.();
+        } else if (activeAction === 'settings') onOpenSettings();
+        else if (activeAction === 'controls') onOpenControls();
+        else if (activeAction === 'restart') onRestart();
         else onQuit();
       }
     });
-  }, [subscribeNav, focusIdx, isLanMatch, onResume, onOpenSettings, onOpenControls, onRestart, onQuit]);
+  }, [
+    subscribeNav,
+    actionIds.length,
+    activeAction,
+    isLanMatch,
+    onSaveOffline,
+    onSaveOnline,
+    onResume,
+    onOpenSettings,
+    onOpenControls,
+    onRestart,
+    onQuit,
+  ]);
 
   return (
     <div className="fixed inset-0 z-30 bg-black/75 flex items-center justify-center p-4">
       <div className="w-full max-w-sm bg-[#080c12] border border-slate-700 p-6 font-mono text-slate-100 shadow-2xl">
-        <div className="text-center mb-6">
+        <div className="text-center mb-5">
           <div className="text-[10px] tracking-[0.26em] text-amber-400 mb-1">
-            {isLanMatch ? 'LAN MATCH IN PROGRESS' : 'SIMULATION SUSPENDED'}
+            {isLanMatch ? 'CO-OP PARTY MATCH IN PROGRESS' : 'SIMULATION SUSPENDED'}
           </div>
           <h2 className="text-2xl font-black tracking-[0.16em]">PAUSED</h2>
+          {isOfflineRun && !isLanMatch && (
+            <div className="mt-1.5 text-[10px] text-emerald-400 tracking-wider">
+              OFFLINE CREW PROGRESS AUTOSAVED
+            </div>
+          )}
+          {saveStatusMsg && (
+            <div className="mt-2 px-2.5 py-1.5 bg-emerald-950/75 border border-emerald-500/75 text-[10px] text-emerald-200 tracking-wider">
+              {saveStatusMsg}
+            </div>
+          )}
         </div>
 
         <div className="space-y-2.5 text-xs">
@@ -635,17 +687,32 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
             type="button"
             onClick={onResume}
             className={`w-full min-h-[46px] py-3 bg-sky-600 hover:bg-sky-500 text-white font-bold tracking-widest flex items-center justify-center gap-2 cursor-pointer ${
-              focusIdx === 0 ? 'ring-2 ring-white' : ''
+              activeAction === 'resume' ? 'ring-2 ring-white' : ''
             }`}
           >
             <Play className="w-3.5 h-3.5 fill-current" />
             RESUME MISSION
           </button>
+
+          {showSaveBtn && (
+            <button
+              type="button"
+              onClick={isLanMatch ? onSaveOnline : onSaveOffline}
+              className={`w-full min-h-[44px] py-2.5 bg-emerald-900/50 hover:bg-emerald-800/65 border text-emerald-100 font-bold tracking-widest cursor-pointer ${
+                activeAction === 'save'
+                  ? 'border-emerald-300 ring-2 ring-emerald-300'
+                  : 'border-emerald-600/80'
+              }`}
+            >
+              {isLanMatch ? 'SAVE ONLINE PROGRESS' : 'SAVE RUN NOW'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenSettings}
             className={`w-full min-h-[44px] py-2.5 bg-[#0f1622] hover:bg-[#162033] border tracking-widest cursor-pointer ${
-              focusIdx === 1 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
+              activeAction === 'settings' ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
             }`}
           >
             SETTINGS
@@ -654,7 +721,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
             type="button"
             onClick={onOpenControls}
             className={`w-full min-h-[44px] py-2.5 bg-[#0f1622] hover:bg-[#162033] border tracking-widest cursor-pointer ${
-              focusIdx === 2 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
+              activeAction === 'controls' ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
             }`}
           >
             CONTROLS
@@ -664,7 +731,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
               type="button"
               onClick={onRestart}
               className={`w-full min-h-[44px] py-2.5 bg-[#0f1622] hover:bg-[#162033] border tracking-widest cursor-pointer ${
-                focusIdx === 3 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
+                activeAction === 'restart' ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
               }`}
             >
               RESTART DECK
@@ -674,7 +741,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
             type="button"
             onClick={onQuit}
             className={`w-full min-h-[44px] py-2.5 bg-red-950/60 hover:bg-red-900/70 border text-red-200 tracking-widest cursor-pointer ${
-              focusIdx === 4 ? 'border-red-400 ring-2 ring-red-400' : 'border-red-800/70'
+              activeAction === 'quit' ? 'border-red-400 ring-2 ring-red-400' : 'border-red-800/70'
             }`}
           >
             {isLanMatch ? 'LEAVE LAN MATCH' : 'MAIN MENU'}
@@ -857,6 +924,75 @@ export const EndScreen: React.FC<EndScreenProps> = ({
             }`}
           >
             {hud.isLanMatch ? 'RETURN TO MENU' : 'MAIN MENU'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface ConfirmOverwriteModalProps {
+  sectorName: string;
+  missionLabel: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+  subscribeNav: (cb: (ev: MenuNavEvent) => void) => () => void;
+}
+
+export const ConfirmOverwriteModal: React.FC<ConfirmOverwriteModalProps> = ({
+  sectorName,
+  missionLabel,
+  onConfirm,
+  onCancel,
+  subscribeNav,
+}) => {
+  const [focusIdx, setFocusIdx] = useState(0);
+
+  useEffect(() => {
+    return subscribeNav((ev) => {
+      if (ev === 'left' || ev === 'right' || ev === 'up' || ev === 'down') {
+        setFocusIdx((i) => (i === 0 ? 1 : 0));
+      } else if (ev === 'back' || ev === 'pause') {
+        onCancel();
+      } else if (ev === 'confirm') {
+        if (focusIdx === 1) onConfirm();
+        else onCancel();
+      }
+    });
+  }, [subscribeNav, focusIdx, onConfirm, onCancel]);
+
+  return (
+    <div className="fixed inset-0 z-40 bg-black/82 flex items-center justify-center p-4 safe-pad">
+      <div className="w-full max-w-md bg-[#090d14] border border-amber-500/75 p-5 sm:p-6 font-mono text-slate-100 shadow-2xl">
+        <div className="text-[10px] tracking-[0.22em] text-amber-400 mb-1 uppercase">
+          SAVED SOLO RUN DETECTED
+        </div>
+        <h2 className="text-lg font-black tracking-[0.12em] text-white mb-2">
+          START NEW GAME?
+        </h2>
+        <p className="text-xs text-slate-300 leading-relaxed mb-4">
+          Starting a new solo game will overwrite your saved mission in{' '}
+          <span className="text-sky-300 font-bold">{sectorName}</span> (
+          <span className="text-amber-300">{missionLabel}</span>). Continue anyway?
+        </p>
+        <div className="flex gap-2.5 text-xs">
+          <button
+            type="button"
+            onClick={onCancel}
+            className={`flex-1 min-h-[44px] py-2.5 bg-[#0f1622] hover:bg-[#182235] border border-slate-600 text-slate-200 font-bold tracking-wider cursor-pointer ${
+              focusIdx === 0 ? 'ring-2 ring-sky-400' : ''
+            }`}
+          >
+            CANCEL
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`flex-1 min-h-[44px] py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold tracking-wider cursor-pointer ${
+              focusIdx === 1 ? 'ring-2 ring-white' : ''
+            }`}
+          >
+            OVERWRITE &amp; START
           </button>
         </div>
       </div>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ContinueModal } from './components/ContinueModal';
 import { GameHUD } from './components/GameHUD';
 import { LanLobbyModal } from './components/LanLobbyModal';
 import { MainMenu } from './components/MainMenu';
@@ -14,12 +15,20 @@ import { soundEngine } from './game/audio';
 import { JupiterGameEngine } from './game/engine';
 import { lanClient } from './game/lanClient';
 import {
+  OfflineSavesLoadResult,
+  buildOfflineSaveSummary,
+  clearCorruptedOfflineSaves,
+  deleteOfflineSave,
+  loadOfflineSaves,
+} from './game/saveSystem';
+import {
   DEFAULT_SETTINGS,
   GameHudSnapshot,
   GameSettings,
   LanLobbyState,
   MISSION_SEQUENCE,
   MenuNavEvent,
+  OfflineSaveRecord,
   PlayerCount,
   REQUIRED_KEYS_BY_PLAYERS,
   isTouchPrimaryDevice,
@@ -29,14 +38,36 @@ import {
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<JupiterGameEngine | null>(null);
+  const pendingPartyCodeRef = useRef<string | null>(null);
 
   const [selectedPlayers, setSelectedPlayers] = useState<PlayerCount>(1);
-  const [settings, setSettings] = useState<GameSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<GameSettings>(() => {
+    if (typeof window !== 'undefined') {
+      const urlCode = new URLSearchParams(window.location.search).get('party');
+      if (urlCode && urlCode.trim().length > 0 && !DEFAULT_SETTINGS.localNetworkEnabled) {
+        return { ...DEFAULT_SETTINGS, localNetworkEnabled: true };
+      }
+    }
+    return DEFAULT_SETTINGS;
+  });
   const [showSettings, setShowSettings] = useState(false);
   const [showControls, setShowControls] = useState(false);
   const [showLanLobby, setShowLanLobby] = useState(false);
+  const [showContinueModal, setShowContinueModal] = useState(false);
+  const [menuNotice, setMenuNotice] = useState<string | null>(null);
+  const [saveStatusMsg, setSaveStatusMsg] = useState<string | null>(null);
+  const [offlineSavesState, setOfflineSavesState] = useState<OfflineSavesLoadResult>(() =>
+    loadOfflineSaves()
+  );
   const [lanLobby, setLanLobby] = useState<LanLobbyState>(() => lanClient.getState());
-  const [menuFocus, setMenuFocus] = useState(1);
+  const [menuFocus, setMenuFocus] = useState(() =>
+    loadOfflineSaves().saves.length > 0 ? 1 : 2
+  );
+  const [expandedMinimaps, setExpandedMinimaps] = useState<Record<number, boolean>>({});
+
+  const refreshOfflineSaves = useCallback(() => {
+    setOfflineSavesState(loadOfflineSaves());
+  }, []);
 
   const [hud, setHud] = useState<GameHudSnapshot>({
     phase: 'menu',
@@ -73,6 +104,21 @@ export default function App() {
     escapeOrder: [],
   });
 
+  // Read optional ?party=CODE invite link once on startup
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('party')?.trim().toUpperCase();
+    if (code) {
+      pendingPartyCodeRef.current = code;
+      setShowLanLobby(true);
+      params.delete('party');
+      const cleanedSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${cleanedSearch ? `?${cleanedSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, []);
+
   useEffect(() => {
     const el = mountRef.current;
     if (!el) return;
@@ -83,6 +129,9 @@ export default function App() {
         setSelectedPlayers((prev) =>
           Math.max(prev, Math.min(4, snapshot.joinedSlots.length)) as PlayerCount
         );
+      }
+      if (snapshot.phase !== 'playing') {
+        setExpandedMinimaps({});
       }
     });
     engine.setLanCallbacks({
@@ -98,10 +147,26 @@ export default function App() {
     };
   }, []);
 
-  // Subscribe to LAN WebSocket Lobby & Match Events
+  // Refresh saved runs summary whenever returning to Main Menu
+  useEffect(() => {
+    if (hud.phase === 'menu') {
+      refreshOfflineSaves();
+      setSaveStatusMsg(null);
+      if (settings.localNetworkEnabled && lanLobby.connected) {
+        lanClient.requestSavedSessions();
+      }
+    }
+  }, [hud.phase, refreshOfflineSaves, settings.localNetworkEnabled, lanLobby.connected]);
+
+  // Subscribe to Party WebSocket Lobby & Match Events
   useEffect(() => {
     const unsubLobby = lanClient.subscribe((state) => {
       setLanLobby(state);
+      if (state.connected && pendingPartyCodeRef.current) {
+        const code = pendingPartyCodeRef.current;
+        pendingPartyCodeRef.current = null;
+        lanClient.joinByInviteCode(code);
+      }
     });
     const unsubMatch = lanClient.onMatchEvent((ev) => {
       const engine = engineRef.current;
@@ -109,18 +174,25 @@ export default function App() {
       if (ev.kind === 'match_started') {
         const isHost = ev.room.hostId === lanClient.getState().clientId;
         setShowLanLobby(false);
+        setShowContinueModal(false);
         setShowSettings(false);
         setShowControls(false);
+        setExpandedMinimaps({});
+        setSaveStatusMsg(null);
         engine.startLanMatch(
           isHost ? 'host' : 'client',
           ev.room.id,
           ev.localSlotIndex,
           ev.room.hostUsername,
-          ev.room.players
+          ev.room.players,
+          ev.initialState ?? undefined
         );
       } else if (ev.kind === 'match_rejoin') {
         const isHost = ev.room.hostId === lanClient.getState().clientId;
         setShowLanLobby(false);
+        setShowContinueModal(false);
+        setExpandedMinimaps({});
+        setSaveStatusMsg(null);
         engine.startLanMatch(
           isHost ? 'host' : 'client',
           ev.room.id,
@@ -135,6 +207,8 @@ export default function App() {
         engine.applyRemotePlayerPose(ev.pose);
       } else if (ev.kind === 'client_action') {
         engine.applyRemoteClientAction(ev.action);
+      } else if (ev.kind === 'saved_session_ack') {
+        setSaveStatusMsg(`ONLINE PROGRESS SAVED (${ev.partyName})`);
       } else if (ev.kind === 'kicked') {
         engine.returnToMenu();
         setShowLanLobby(true);
@@ -162,13 +236,146 @@ export default function App() {
     return engineRef.current.onMenuNav(cb);
   }, []);
 
-  // Global Pause + Main Menu controller/keyboard navigation
+  const handleToggleMinimap = useCallback(
+    (playerId?: number) => {
+      if (hud.phase !== 'playing') return;
+      const localPlayers = hud.players.filter((p) => !p.isRemote);
+      const targetId = playerId ?? localPlayers[0]?.id ?? 0;
+      setExpandedMinimaps((prev) => {
+        const willExpand = !prev[targetId];
+        if (willExpand && hud.activeInputMode === 'keyboard_mouse') {
+          engineRef.current?.releasePointerLock();
+        }
+        return { ...prev, [targetId]: willExpand };
+      });
+    },
+    [hud.phase, hud.players, hud.activeInputMode]
+  );
+
+  const startFreshGameConfirmed = useCallback(
+    (count: PlayerCount) => {
+      soundEngine.unlock();
+      setMenuNotice(null);
+      setSaveStatusMsg(null);
+      setShowContinueModal(false);
+      setShowSettings(false);
+      setShowControls(false);
+      setShowLanLobby(false);
+      setExpandedMinimaps({});
+      engineRef.current?.startNewGame(count);
+      refreshOfflineSaves();
+    },
+    [refreshOfflineSaves]
+  );
+
+  const handleStartNewGameClick = useCallback(() => {
+    startFreshGameConfirmed(selectedPlayers);
+  }, [selectedPlayers, startFreshGameConfirmed]);
+
+  const handleOpenContinueModal = useCallback(() => {
+    refreshOfflineSaves();
+    if (settings.localNetworkEnabled && lanClient.getState().connected) {
+      lanClient.requestSavedSessions();
+    }
+    setMenuNotice(null);
+    setShowSettings(false);
+    setShowControls(false);
+    setShowLanLobby(false);
+    setShowContinueModal(true);
+  }, [refreshOfflineSaves, settings.localNetworkEnabled]);
+
+  const handleResumeOfflineSave = useCallback(
+    (save: OfflineSaveRecord, requestedCount: PlayerCount): string | null => {
+      const engine = engineRef.current;
+      if (!engine) return 'Game engine is initializing.';
+      soundEngine.unlock();
+      const result = engine.continueOfflineSavedGame(save, requestedCount);
+      if (!result.ok) {
+        return result.error || 'Unable to resume this saved run.';
+      }
+      setMenuNotice(null);
+      setSaveStatusMsg(null);
+      setShowContinueModal(false);
+      setShowSettings(false);
+      setShowControls(false);
+      setShowLanLobby(false);
+      setExpandedMinimaps({});
+      return null;
+    },
+    []
+  );
+
+  const handleOpenSavedOnlineSession = useCallback((saveId: string) => {
+    lanClient.openSavedSession(saveId);
+    setShowContinueModal(false);
+    setShowLanLobby(true);
+  }, []);
+
+  const handleSettingsChange = useCallback((next: GameSettings) => {
+    setSettings(next);
+    savePersistedSettings(next);
+    engineRef.current?.updateSettings(next);
+    if (next.localNetworkEnabled && next.username.trim()) {
+      lanClient.setUsername(next.username.trim());
+    }
+  }, []);
+
+  const handleEnableLocalNetworkFromContinue = useCallback(() => {
+    if (!settings.localNetworkEnabled) {
+      handleSettingsChange({ ...settings, localNetworkEnabled: true });
+    } else {
+      lanClient.connect(settings.username);
+    }
+  }, [settings, handleSettingsChange]);
+
+  const handleSaveOfflineNow = useCallback(() => {
+    const ok = engineRef.current?.saveOfflineProgressNow();
+    if (ok) {
+      refreshOfflineSaves();
+      setSaveStatusMsg('OFFLINE CREW RUN SAVED');
+    } else {
+      setSaveStatusMsg('UNABLE TO SAVE RUN RIGHT NOW');
+    }
+  }, [refreshOfflineSaves]);
+
+  const handleSaveOnlineNow = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const snapshot = engine.getOnlineSaveSnapshot();
+    if (!snapshot) {
+      setSaveStatusMsg('ONLINE SAVE SNAPSHOT UNAVAILABLE');
+      return;
+    }
+    const partyName = lanLobby.currentRoom?.name || `${settings.username}'s PARTY`;
+    lanClient.saveOnlineSession(partyName, snapshot);
+    setSaveStatusMsg('SAVING ONLINE PROGRESS TO SERVER...');
+  }, [lanLobby.currentRoom?.name, settings.username]);
+
+  // Global Pause, Minimap & Main Menu controller/keyboard navigation
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
 
     return engine.onMenuNav((ev) => {
+      if (ev === 'minimap') {
+        if (
+          hud.phase === 'playing' &&
+          !hud.activePuzzle &&
+          !showSettings &&
+          !showControls &&
+          !showLanLobby &&
+          !showContinueModal
+        ) {
+          handleToggleMinimap();
+        }
+        return;
+      }
+
       if (ev === 'pause') {
+        if (showContinueModal) {
+          setShowContinueModal(false);
+          return;
+        }
         if (showLanLobby) {
           setShowLanLobby(false);
           return;
@@ -181,11 +388,16 @@ export default function App() {
           setShowControls(false);
           return;
         }
+        if (Object.values(expandedMinimaps).some(Boolean)) {
+          setExpandedMinimaps({});
+          return;
+        }
         if (hud.activePuzzle) {
           engine.closeMissionPuzzle();
           return;
         }
         if (hud.phase === 'playing') {
+          setSaveStatusMsg(null);
           engine.setPhase('paused');
         } else if (hud.phase === 'paused') {
           engine.setPhase('playing');
@@ -193,66 +405,86 @@ export default function App() {
         return;
       }
 
-      if (hud.phase === 'menu' && !showSettings && !showControls && !showLanLobby) {
+      if (
+        hud.phase === 'menu' &&
+        !showSettings &&
+        !showControls &&
+        !showLanLobby &&
+        !showContinueModal
+      ) {
         if (ev === 'up') {
           setMenuFocus((idx) => {
             if (idx === 1) return 0;
-            if (idx === 2 || idx === 3) return 1;
-            return 2;
+            if (idx === 2) return 1;
+            if (idx === 3 || idx === 4) return 2;
+            if (idx === 5) return 3;
+            return 5;
           });
         } else if (ev === 'down') {
           setMenuFocus((idx) => {
             if (idx === 0) return 1;
             if (idx === 1) return 2;
+            if (idx === 2) return 3;
+            if (idx === 3 || idx === 4) return 5;
             return 0;
           });
         } else if (ev === 'left') {
           if (menuFocus === 0) {
             setSelectedPlayers((c) => (c > 1 ? ((c - 1) as PlayerCount) : 4));
-          } else if (menuFocus === 3) {
-            setMenuFocus(2);
+          } else if (menuFocus === 4) {
+            setMenuFocus(3);
           }
         } else if (ev === 'right') {
           if (menuFocus === 0) {
             setSelectedPlayers((c) => (c < 4 ? ((c + 1) as PlayerCount) : 1));
-          } else if (menuFocus === 2) {
-            setMenuFocus(3);
+          } else if (menuFocus === 3) {
+            setMenuFocus(4);
           }
         } else if (ev === 'confirm') {
-          if (menuFocus === 0 || menuFocus === 1) {
-            engine.startNewGame(selectedPlayers);
-          } else if (menuFocus === 2) {
-            setShowSettings(true);
+          if (menuFocus === 0 || menuFocus === 2) {
+            handleStartNewGameClick();
+          } else if (menuFocus === 1) {
+            handleOpenContinueModal();
           } else if (menuFocus === 3) {
+            setShowSettings(true);
+          } else if (menuFocus === 4) {
             setShowControls(true);
+          } else if (menuFocus === 5) {
+            if (!settings.localNetworkEnabled) {
+              const next = { ...settings, localNetworkEnabled: true };
+              setSettings(next);
+              savePersistedSettings(next);
+              engineRef.current?.updateSettings(next);
+            }
+            setShowLanLobby(true);
           }
         }
       }
     });
-  }, [hud.phase, hud.activePuzzle, selectedPlayers, showSettings, showControls, showLanLobby, menuFocus]);
-
-  const handleSettingsChange = (next: GameSettings) => {
-    setSettings(next);
-    savePersistedSettings(next);
-    engineRef.current?.updateSettings(next);
-    if (next.localNetworkEnabled && next.username.trim()) {
-      lanClient.setUsername(next.username.trim());
-    }
-  };
-
-  const handleStartGame = () => {
-    soundEngine.unlock();
-    setShowSettings(false);
-    setShowControls(false);
-    setShowLanLobby(false);
-    engineRef.current?.startNewGame(selectedPlayers);
-  };
+  }, [
+    hud.phase,
+    hud.activePuzzle,
+    selectedPlayers,
+    showSettings,
+    showControls,
+    showLanLobby,
+    showContinueModal,
+    expandedMinimaps,
+    menuFocus,
+    settings,
+    handleToggleMinimap,
+    handleStartNewGameClick,
+    handleOpenContinueModal,
+  ]);
 
   const handleQuitToMenu = () => {
     if (hud.isLanMatch) {
       lanClient.leaveRoom();
     }
+    setExpandedMinimaps({});
+    setSaveStatusMsg(null);
     engineRef.current?.returnToMenu();
+    refreshOfflineSaves();
   };
 
   const handleMoveVector = useCallback((right: number, forward: number) => {
@@ -264,7 +496,10 @@ export default function App() {
   }, []);
 
   const handleButtonState = useCallback(
-    (btn: Parameters<ReturnType<JupiterGameEngine['getInputManager']>['setTouchButtonState']>[0], pressed: boolean) => {
+    (
+      btn: Parameters<ReturnType<JupiterGameEngine['getInputManager']>['setTouchButtonState']>[0],
+      pressed: boolean
+    ) => {
       engineRef.current?.getInputManager().setTouchButtonState(btn, pressed);
     },
     []
@@ -289,16 +524,28 @@ export default function App() {
     soundEngine.unlock();
   }, []);
 
+  const latestOfflineSave = offlineSavesState.saves[0] ?? null;
+  const savedSummary = latestOfflineSave ? buildOfflineSaveSummary(latestOfflineSave) : null;
+  const isLanHostOrOwner = Boolean(
+    hud.isLanMatch &&
+      lanLobby.currentRoom &&
+      (lanLobby.currentRoom.hostId === lanLobby.clientId ||
+        lanLobby.currentRoom.originalOwnerId === lanLobby.clientId)
+  );
+
   const localPlayers = hud.players.filter((p) => !p.isRemote);
   const primaryTouchPlayer =
     localPlayers.find((p) => p.deviceType === 'touch') ?? localPlayers[0] ?? null;
+  const anyExpandedMinimap = Object.values(expandedMinimaps).some(Boolean);
   const showTouchOverlay =
     hud.phase === 'playing' &&
     hud.activeInputMode === 'touch' &&
     !hud.activePuzzle &&
+    !anyExpandedMinimap &&
     !showSettings &&
     !showControls &&
     !showLanLobby &&
+    !showContinueModal &&
     primaryTouchPlayer !== null &&
     !primaryTouchPlayer.downed &&
     !primaryTouchPlayer.escaped;
@@ -312,8 +559,12 @@ export default function App() {
       {hud.notifications.length > 0 && (
         <div
           className={`fixed ${
-            hud.phase === 'playing' ? 'top-14 sm:top-12' : 'top-10'
-          } right-3 z-50 flex flex-col gap-1.5 pointer-events-none max-w-[260px]`}
+            hud.phase === 'playing'
+              ? hud.activeInputMode === 'touch'
+                ? 'top-[calc(8.6rem+env(safe-area-inset-top))] left-2'
+                : 'top-[calc(5.5rem+env(safe-area-inset-top))] left-2.5'
+              : 'top-10 right-3'
+          } z-50 flex flex-col gap-1.5 pointer-events-none max-w-[230px] sm:max-w-[260px]`}
         >
           {hud.notifications.map((n) => (
             <div
@@ -334,10 +585,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Subtle LAN Reconnect Toast when connection drops temporarily during match */}
+      {/* Subtle Party Reconnect Toast when connection drops temporarily during match */}
       {hud.isLanMatch && lanLobby.reconnecting && (
         <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 bg-amber-950/95 border border-amber-400 px-3 py-1 font-mono text-[11px] text-amber-200 tracking-wider">
-          LAN CONNECTION INTERRUPTED — RECONNECTING...
+          PARTY CONNECTION INTERRUPTED — RECONNECTING...
         </div>
       )}
 
@@ -351,9 +602,15 @@ export default function App() {
           focusIndex={menuFocus}
           localNetworkEnabled={settings.localNetworkEnabled}
           lanLobby={lanLobby}
+          savedSummary={savedSummary}
+          offlineSaveCount={offlineSavesState.saves.length}
+          onlineSaveCount={lanLobby.savedSessions.length}
+          menuNotice={menuNotice}
           onSelectPlayerCount={setSelectedPlayers}
           onRemoveSlot={(idx) => engineRef.current?.removePlayerSlot(idx)}
-          onStartGame={handleStartGame}
+          onContinueGame={handleOpenContinueModal}
+          onStartGame={handleStartNewGameClick}
+          onDismissNotice={() => setMenuNotice(null)}
           onOpenSettings={() => setShowSettings(true)}
           onOpenControls={() => setShowControls(true)}
           onToggleLocalNetwork={() =>
@@ -371,7 +628,12 @@ export default function App() {
         <GameHUD
           hud={hud}
           settings={settings}
-          onPause={() => engineRef.current?.setPhase('paused')}
+          expandedMinimaps={expandedMinimaps}
+          onToggleMinimap={handleToggleMinimap}
+          onPause={() => {
+            setSaveStatusMsg(null);
+            engineRef.current?.setPhase('paused');
+          }}
           onRequestPointerLock={() => engineRef.current?.requestPointerLock()}
         />
       )}
@@ -407,7 +669,15 @@ export default function App() {
       {hud.phase === 'paused' && !showSettings && !showControls && !showLanLobby && (
         <PauseMenu
           isLanMatch={Boolean(hud.isLanMatch)}
-          onResume={() => engineRef.current?.setPhase('playing')}
+          isOfflineRun={!hud.isLanMatch}
+          canSaveOnline={isLanHostOrOwner}
+          saveStatusMsg={saveStatusMsg}
+          onSaveOffline={handleSaveOfflineNow}
+          onSaveOnline={handleSaveOnlineNow}
+          onResume={() => {
+            setSaveStatusMsg(null);
+            engineRef.current?.setPhase('playing');
+          }}
           onRestart={() => engineRef.current?.startNewGame(hud.playerCount)}
           onOpenSettings={() => setShowSettings(true)}
           onOpenControls={() => setShowControls(true)}
@@ -421,13 +691,45 @@ export default function App() {
         <EndScreen
           victory={hud.phase === 'victory'}
           hud={hud}
-          onRetry={() => engineRef.current?.startNewGame(hud.playerCount)}
+          onRetry={() => startFreshGameConfirmed(hud.playerCount)}
           onMenu={handleQuitToMenu}
           subscribeNav={subscribeNav}
         />
       )}
 
       {/* Modals */}
+      {showContinueModal && (
+        <ContinueModal
+          offlineSaves={offlineSavesState.saves}
+          offlineCorruptCount={offlineSavesState.corruptCount}
+          offlineLoadError={offlineSavesState.error}
+          lanLobby={lanLobby}
+          localNetworkEnabled={settings.localNetworkEnabled}
+          onResumeOffline={handleResumeOfflineSave}
+          onDeleteOffline={(saveId) => {
+            deleteOfflineSave(saveId);
+            refreshOfflineSaves();
+          }}
+          onCleanCorruptOffline={() => {
+            clearCorruptedOfflineSaves();
+            refreshOfflineSaves();
+          }}
+          onEnableLocalNetwork={handleEnableLocalNetworkFromContinue}
+          onRefreshOnlineSaves={() => lanClient.requestSavedSessions()}
+          onOpenSavedOnlineSession={handleOpenSavedOnlineSession}
+          onKickSavedMember={(saveId, targetClientId) =>
+            lanClient.kickSavedMember(saveId, targetClientId)
+          }
+          onRestoreSavedMember={(saveId, targetClientId) =>
+            lanClient.restoreSavedMember(saveId, targetClientId)
+          }
+          onDeleteOnlineSession={(saveId) => lanClient.deleteSavedSession(saveId)}
+          onClearOnlineError={() => lanClient.clearError()}
+          onClose={() => setShowContinueModal(false)}
+          subscribeNav={subscribeNav}
+        />
+      )}
+
       {showLanLobby && settings.localNetworkEnabled && (
         <LanLobbyModal
           lobby={lanLobby}
@@ -438,11 +740,20 @@ export default function App() {
           }}
           onCreateRoom={(roomName) => lanClient.createRoom(roomName)}
           onJoinRoom={(roomId) => lanClient.joinRoom(roomId)}
+          onJoinByCode={(inviteCode) => lanClient.joinByInviteCode(inviteCode)}
           onLeaveRoom={() => lanClient.leaveRoom()}
           onKickPlayer={(targetId) => lanClient.kickPlayer(targetId)}
+          onTransferHost={(targetId) => lanClient.transferHost(targetId)}
           onInvitePlayer={(targetId) => lanClient.invitePlayer(targetId)}
           onToggleReady={() => lanClient.toggleReady()}
           onStartMatch={() => lanClient.startMatch()}
+          onOpenSavedSession={(saveId) => lanClient.openSavedSession(saveId)}
+          onKickSavedMember={(saveId, targetClientId) =>
+            lanClient.kickSavedMember(saveId, targetClientId)
+          }
+          onRestoreSavedMember={(saveId, targetClientId) =>
+            lanClient.restoreSavedMember(saveId, targetClientId)
+          }
           onDismissInvite={() => lanClient.dismissInvite()}
           onClearError={() => lanClient.clearError()}
           onClose={() => setShowLanLobby(false)}

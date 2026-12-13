@@ -52,7 +52,7 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
     id: 'pistol',
     name: 'PISTOL',
     damage: 10,
-    magSize: 12,
+    magSize: 10,
     fireInterval: 0.28,
     reloadTime: 1.15,
     spread: 0.01,
@@ -200,8 +200,8 @@ export const MISSION_SEQUENCE: MissionDefinition[] = [
     index: 1,
     title: 'Restore Communications',
     shortTitle: 'RESTORE COMMS',
-    location: 'CENTRAL OPERATIONS',
-    description: 'Align all 3 shipboard transceiver frequencies on the Central Operations array.',
+    location: 'COMMUNICATIONS ROOM',
+    description: 'Align all 3 shipboard transceiver frequencies inside the Communications Room.',
   },
   {
     id: 'exit_repair',
@@ -272,7 +272,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     maxDpr: 1.0,
     lodScale: 0.6,
     bloomStrength: 0.0,
-    envMapIntensity: 0.85,
+    envMapIntensity: 0.25,
     toneExposure: 0.9,
   },
   medium: {
@@ -288,14 +288,14 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     maxLightsPerViewport: 4,
     maxDpr: 1.5,
     lodScale: 1.0,
-    bloomStrength: 0.55,
-    envMapIntensity: 1.0,
-    toneExposure: 0.95,
+    bloomStrength: 0.24,
+    envMapIntensity: 0.34,
+    toneExposure: 0.92,
   },
   high: {
     id: 'high',
     label: 'HIGH',
-    description: 'Maximum atmosphere, sharp shadows & strong bloom glow',
+    description: 'Maximum atmosphere, sharp shadows & controlled bloom glow',
     resolutionScale: 1.0,
     shadows: true,
     shadowSize: 1024,
@@ -305,9 +305,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     maxLightsPerViewport: 8,
     maxDpr: 2.0,
     lodScale: 1.5,
-    bloomStrength: 0.85,
-    envMapIntensity: 1.15,
-    toneExposure: 1.0,
+    bloomStrength: 0.38,
+    envMapIntensity: 0.42,
+    toneExposure: 0.96,
   },
 };
 
@@ -629,11 +629,31 @@ export interface GameHudSnapshot {
   notifications: DeviceNotification[];
   players: PlayerHudSnapshot[];
   escapeOrder: number[];
-  radarInfo?: {
-    playerPositions: { id: number; x: number; z: number; yaw: number; downed: boolean; color: string }[];
-    keyPositions: { x: number; z: number; chasing: boolean }[];
-    exitPos: { x: number; z: number };
-  };
+  radarInfo?: MinimapSnapshot;
+}
+
+export interface MinimapSnapshot {
+  playerPositions: {
+    id: number;
+    label: string;
+    x: number;
+    z: number;
+    yaw: number;
+    downed: boolean;
+    escaped: boolean;
+    color: string;
+  }[];
+  missionStations: {
+    missionId: MissionId;
+    x: number;
+    z: number;
+    completed: boolean;
+  }[];
+  escapePhase: boolean;
+  escapeKeyPos: { x: number; z: number } | null;
+  exitPos: { x: number; z: number } | null;
+  securityDoorOpen: boolean;
+  exitDoorOpen: boolean;
 }
 
 export type MenuNavEvent =
@@ -643,13 +663,167 @@ export type MenuNavEvent =
   | 'right'
   | 'confirm'
   | 'back'
-  | 'pause';
+  | 'pause'
+  | 'minimap';
+
+export interface WorldCollider {
+  type: 'circle' | 'obb';
+  x: number;
+  z: number;
+  r?: number;
+  halfW?: number;
+  halfD?: number;
+  yaw?: number;
+  maxY?: number;
+}
+
+export interface SavedPlayerSlotState {
+  slotIndex: number;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  hp: number;
+  downed: boolean;
+  escaped: boolean;
+  escapeRank: number | null;
+  escapeTime: number | null;
+  flashlightOn: boolean;
+  flashlightCharge: number;
+  weapon: WeaponId;
+  magAmmo: Record<WeaponId, number>;
+  reserveAmmo: number;
+  slots: (InventorySlotItem | null)[];
+  activeSlot: number;
+  kills: number;
+  sectorName: string;
+}
+
+export interface OfflineSaveRecord {
+  version: 2;
+  saveId: string;
+  saveName: string;
+  savedAt: number;
+  playerCount: PlayerCount;
+  elapsedSeconds: number;
+  keysDefeated: number;
+  keysRequired: number;
+  securityUnlocked: boolean;
+  exitUnlocked: boolean;
+  currentMissionIdx: number;
+  escapePhase: boolean;
+  escapeKeyClaimedWorld: boolean;
+  escapeOrder: number[];
+  wireMatched: boolean[];
+  wireRightOrder: number[];
+  commsBands: number[];
+  commsTargets: number[];
+  exitValves: boolean[];
+  openedDrawers: { id: string; loot: SupplyType | null; lootTaken: boolean }[];
+  collectedSupplyIds: string[];
+  droppedSupplies: { type: SupplyType; x: number; z: number }[];
+  players: SavedPlayerSlotState[];
+  activeKeys: {
+    id: number;
+    x: number;
+    z: number;
+    yaw: number;
+    hp: number;
+    state: 'roam' | 'chase' | 'windup';
+  }[];
+  settingsSnapshot?: {
+    graphicsPreset: GraphicsPresetId;
+    fov: number;
+  };
+  summary: {
+    sectorName: string;
+    missionLabel: string;
+    playersSummary: string;
+  };
+}
+
+export interface SavedGameData {
+  version: 1;
+  savedAt: number;
+  elapsedSeconds: number;
+  keysDefeated: number;
+  keysRequired: number;
+  securityUnlocked: boolean;
+  exitUnlocked: boolean;
+  currentMissionIdx: number;
+  escapePhase: boolean;
+  escapeKeyClaimedWorld: boolean;
+  wireMatched: boolean[];
+  wireRightOrder: number[];
+  commsBands: number[];
+  commsTargets: number[];
+  exitValves: boolean[];
+  openedDrawers: { id: string; loot: SupplyType | null; lootTaken: boolean }[];
+  collectedSupplyIds: string[];
+  droppedSupplies: { type: SupplyType; x: number; z: number }[];
+  player: {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+    hp: number;
+    downed: boolean;
+    escaped: boolean;
+    flashlightOn: boolean;
+    flashlightCharge: number;
+    weapon: WeaponId;
+    magAmmo: Record<WeaponId, number>;
+    reserveAmmo: number;
+    slots: (InventorySlotItem | null)[];
+    activeSlot: number;
+    kills: number;
+    sectorName: string;
+  };
+  activeKeys: {
+    id: number;
+    x: number;
+    z: number;
+    yaw: number;
+    hp: number;
+    state: 'roam' | 'chase' | 'windup';
+  }[];
+}
 
 // =========================================================================
-// LOCAL NETWORK MULTIPLAYER (LAN / Wi-Fi WebSocket) PROTOCOL TYPES
+// LOCAL NETWORK MULTIPLAYER (LAN / Wi-Fi WebSocket) & ONLINE SAVE TYPES
 // =========================================================================
 
 export type LanRoomStatus = 'waiting' | 'playing';
+
+export interface OnlineSavedCrewMember {
+  clientId: string;
+  username: string;
+  slotIndex: number;
+  kicked: boolean;
+}
+
+export interface OnlineSavedSessionSummary {
+  saveId: string;
+  partyName: string;
+  inviteCode: string;
+  ownerClientId: string;
+  ownerUsername: string;
+  crewCount: number;
+  allowedCrew: OnlineSavedCrewMember[];
+  keysDefeated: number;
+  keysRequired: number;
+  missionLabel: string;
+  escapePhase: boolean;
+  elapsedSeconds: number;
+  savedAt: number;
+  updatedAt: number;
+  callerRole: 'owner' | 'crew' | 'kicked' | 'none';
+  callerKicked: boolean;
+  activeRoomId: string | null;
+}
 
 export interface LanPlayerInfo {
   id: string;
@@ -662,6 +836,7 @@ export interface LanPlayerInfo {
 
 export interface LanRoomInfo {
   id: string;
+  inviteCode: string;
   name: string;
   hostId: string;
   hostUsername: string;
@@ -669,11 +844,15 @@ export interface LanRoomInfo {
   maxPlayers: number;
   players: LanPlayerInfo[];
   createdAt: number;
+  savedSessionId?: string | null;
+  originalOwnerId?: string | null;
+  allowedCrew?: OnlineSavedCrewMember[];
 }
 
 export interface LanInviteNotice {
   fromUsername: string;
   roomId: string;
+  inviteCode: string;
   roomName: string;
   timestamp: number;
 }
@@ -688,6 +867,8 @@ export interface LanLobbyState {
   rooms: LanRoomInfo[];
   currentRoom: LanRoomInfo | null;
   pendingInvite: LanInviteNotice | null;
+  savedSessions: OnlineSavedSessionSummary[];
+  savedSessionsCorruptCount?: number;
   error: string | null;
 }
 
@@ -707,6 +888,7 @@ export interface NetPlayerPose {
   flashlightOn: boolean;
   flashlightCharge: number;
   weapon: WeaponId;
+  magAmmo?: Record<WeaponId, number>;
   activeItemType: InventoryItemType | null;
   activeSlot?: number;
   slots?: (InventorySlotItem | null)[];
@@ -736,14 +918,17 @@ export interface NetMatchState {
   escapeKeyClaimedWorld: boolean;
   escapeOrder: number[];
   wireMatched: boolean[];
+  wireRightOrder?: number[];
   commsBands: number[];
   commsTargets: number[];
   exitValves: boolean[];
   openedDrawerIds: string[];
+  openedDrawerLoots?: { id: string; loot: SupplyType | null; lootTaken: boolean }[];
   takenDrawerIds: string[];
   collectedSupplyIds: string[];
   droppedSupplies: { id: string; type: SupplyType; x: number; z: number }[];
   players: NetPlayerPose[];
+  preservedPlayers?: NetPlayerPose[];
   keys: NetKeyPose[];
 }
 
@@ -757,4 +942,5 @@ export type LanGameAction =
   | { type: 'puzzle_wire'; slotIndex: number; leftIdx: number; rightIdx: number }
   | { type: 'puzzle_comms'; slotIndex: number; bandIdx: number; val: number }
   | { type: 'puzzle_valve'; slotIndex: number; valveIdx: number };
+
 

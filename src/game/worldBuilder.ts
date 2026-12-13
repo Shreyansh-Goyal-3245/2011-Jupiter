@@ -25,6 +25,7 @@ import {
 import {
   DrawerCabinetRig,
   MissionStationRig,
+  createBarrelModel,
   createBridgeHoloTableModel,
   createBunkBedModel,
   createCeilingFanModel,
@@ -48,7 +49,7 @@ import {
   sharedGeo,
 } from './models';
 import { ProceduralTextureSet } from './textures';
-import { GraphicsPresetConfig, MissionId, SupplyType } from './types';
+import { GraphicsPresetConfig, MissionId, SupplyType, WorldCollider } from './types';
 
 export interface DrawerInstance {
   id: string;
@@ -95,17 +96,6 @@ interface SteamPlume {
   phases: Float32Array;
 }
 
-interface WorldCollider {
-  type: 'circle' | 'obb';
-  x: number;
-  z: number;
-  r?: number;
-  halfW?: number;
-  halfD?: number;
-  yaw?: number;
-  maxY?: number;
-}
-
 export interface SpaceshipWorld {
   root: THREE.Group;
   wallMeshes: THREE.Object3D[];
@@ -140,6 +130,11 @@ export interface SpaceshipWorld {
   setEffectsLevel: (level: 0 | 1 | 2) => void;
   rebuildTextures: (nextTextures: ProceduralTextureSet) => void;
   resetLoot: () => void;
+  restoreWorldState: (state: {
+    openedDrawers: { id: string; loot: SupplyType | null; lootTaken: boolean }[];
+    collectedSupplyIds: string[];
+    droppedSupplies: { type: SupplyType; x: number; z: number }[];
+  }) => void;
   update: (
     dt: number,
     elapsed: number,
@@ -204,9 +199,9 @@ export function buildSpaceshipWorld(
     normalScale: isLow ? undefined : new THREE.Vector2(0.85, 0.85),
     aoMap: isLow ? null : textures.floorAO,
     aoMapIntensity: isLow ? 0 : 0.85,
-    roughness: isLow ? 0.7 : 0.62,
-    metalness: isLow ? 0.5 : 0.64,
-    envMapIntensity: preset.envMapIntensity,
+    roughness: isLow ? 0.92 : 0.88,
+    metalness: isLow ? 0.18 : 0.26,
+    envMapIntensity: preset.envMapIntensity * 0.38,
   });
   const floorGeo = sharedGeo('world_floor_tile', () => new THREE.PlaneGeometry(CELL_SIZE, CELL_SIZE));
   const floorInst = new THREE.InstancedMesh(floorGeo, floorMat, floorTiles.length);
@@ -229,9 +224,9 @@ export function buildSpaceshipWorld(
     normalScale: isLow ? undefined : new THREE.Vector2(0.6, 0.6),
     aoMap: isLow ? null : textures.ceilingAO,
     aoMapIntensity: isLow ? 0 : 0.7,
-    roughness: isLow ? 0.9 : 0.84,
-    metalness: isLow ? 0.2 : 0.38,
-    envMapIntensity: preset.envMapIntensity,
+    roughness: 0.94,
+    metalness: isLow ? 0.14 : 0.24,
+    envMapIntensity: preset.envMapIntensity * 0.45,
   });
   const ceilGeo = sharedGeo('world_ceil_tile', () => new THREE.PlaneGeometry(CELL_SIZE, CELL_SIZE));
   const ceilInst = new THREE.InstancedMesh(ceilGeo, ceilMat, ceilTiles.length);
@@ -258,9 +253,9 @@ export function buildSpaceshipWorld(
     normalScale: isLow ? undefined : new THREE.Vector2(0.85, 0.85),
     aoMap: isLow ? null : textures.wallAO,
     aoMapIntensity: isLow ? 0 : 0.75,
-    roughness: isLow ? 0.72 : 0.6,
-    metalness: isLow ? 0.3 : 0.48,
-    envMapIntensity: preset.envMapIntensity,
+    roughness: isLow ? 0.82 : 0.76,
+    metalness: isLow ? 0.22 : 0.32,
+    envMapIntensity: preset.envMapIntensity * 0.6,
   });
 
   const wallCells: { x: number; z: number }[] = [];
@@ -651,25 +646,27 @@ export function buildSpaceshipWorld(
   });
 
   [
-    { col: 6, row: 8, rotY: 0.35 },
+    { col: 6, row: 8, ox: 0, oz: 0, rotY: 0.35 },
     { col: 3, row: 8, ox: -0.2, oz: 0, rotY: -0.25 },
+    { col: 6, row: 17, ox: 0.2, oz: 0, rotY: 0.2 },
   ].forEach((lc) => {
     const cart = createLabCartModel(0x2dd4bf);
     const w = cellToWorld(lc.col, lc.row);
-    cart.position.set(w.x + (lc.ox ?? 0) * CELL_SIZE, 0, w.z + (lc.oz ?? 0) * CELL_SIZE);
+    cart.position.set(w.x + lc.ox * CELL_SIZE, 0, w.z + lc.oz * CELL_SIZE);
     cart.rotation.y = lc.rotY;
     freezeStaticTree(cart);
     root.add(cart);
-  });
 
-  {
-    const w = cellToWorld(6, 17);
-    const cart = createLabCartModel(0x2dd4bf);
-    cart.position.set(w.x + 0.2 * CELL_SIZE, 0, w.z);
-    cart.rotation.y = 0.2;
-    freezeStaticTree(cart);
-    root.add(cart);
-  }
+    addCollider(buckets, lc.col, lc.row, {
+      type: 'obb',
+      x: cart.position.x,
+      z: cart.position.z,
+      halfW: 0.44,
+      halfD: 0.28,
+      yaw: lc.rotY,
+      maxY: 0.96,
+    });
+  });
 
   // =========================================================================
   // CREW QUARTERS — BUNK BEDS & LOCKER BANKS
@@ -820,28 +817,30 @@ export function buildSpaceshipWorld(
   });
 
   // =========================================================================
-  // BARREL CLUSTERS
+  // BARREL CLUSTERS (Grounded y=0 on open non-overlapping walkable cells)
   // =========================================================================
   const barrelPlacements = [
-    { col: 7, row: 25, ox: -0.1, oz: 0.1, scale: 0.6 },
-    { col: 11, row: 34, ox: 0.1, oz: -0.1, scale: 0.4 },
-    { col: 4, row: 40, ox: -0.1, oz: 0.1, scale: 1.1 },
-    { col: 25, row: 25, ox: 0, oz: 0.2, scale: 0.2 },
-    { col: 35, row: 27, ox: 0.1, oz: 0, scale: 0.7 },
-    { col: 32, row: 35, ox: -0.1, oz: 0.1, scale: 0.3 },
+    { col: 8, row: 25, ox: 0.1, oz: -0.1, scale: 1.0 },
+    { col: 9, row: 34, ox: -0.1, oz: 0.1, scale: 0.94 },
+    { col: 4, row: 38, ox: 0.15, oz: -0.1, scale: 1.04 },
+    { col: 22, row: 25, ox: 0, oz: 0.1, scale: 0.96 },
+    { col: 37, row: 27, ox: -0.1, oz: 0.1, scale: 1.02 },
+    { col: 32, row: 36, ox: 0.1, oz: 0.1, scale: 0.95 },
   ];
-  const barrelGeo = sharedGeo('world_barrel', () => new THREE.CylinderGeometry(0.24, 0.24, 0.78, 8));
-  const barrelMat = mats.barrelRed;
   barrelPlacements.forEach((bp) => {
     const w = cellToWorld(bp.col, bp.row);
-    const barrel = new THREE.Mesh(barrelGeo, barrelMat);
+    const barrel = createBarrelModel();
     barrel.position.set(w.x + bp.ox * CELL_SIZE, 0, w.z + bp.oz * CELL_SIZE);
     barrel.scale.setScalar(bp.scale);
     freezeStaticTree(barrel);
     root.add(barrel);
 
     addCollider(buckets, bp.col, bp.row, {
-      type: 'circle', x: barrel.position.x, z: barrel.position.z, r: 0.3, maxY: 0.8,
+      type: 'circle',
+      x: barrel.position.x,
+      z: barrel.position.z,
+      r: 0.3 * bp.scale,
+      maxY: 0.86 * bp.scale,
     });
   });
 
@@ -1072,10 +1071,10 @@ export function buildSpaceshipWorld(
   });
 
   // =========================================================================
-  // EMERGENCY ESCAPE BLAST DOORS ('D' at row 37, col 34 & 35)
+  // EMERGENCY ESCAPE BLAST DOORS ('D' at col 34 & 35, row 37)
   // =========================================================================
-  const exitLeftPos = cellToWorld(EXIT_DOOR_CELLS[0][1], EXIT_DOOR_CELLS[0][0]);
-  const exitRightPos = cellToWorld(EXIT_DOOR_CELLS[1][1], EXIT_DOOR_CELLS[1][0]);
+  const exitLeftPos = cellToWorld(EXIT_DOOR_CELLS[0][0], EXIT_DOOR_CELLS[0][1]);
+  const exitRightPos = cellToWorld(EXIT_DOOR_CELLS[1][0], EXIT_DOOR_CELLS[1][1]);
   const exitCenterX = (exitLeftPos.x + exitRightPos.x) * 0.5;
   const exitCenterZ = exitLeftPos.z;
 
@@ -1234,10 +1233,10 @@ export function buildSpaceshipWorld(
   const fixtureInstMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     emissive: 0xffffff,
-    emissiveIntensity: preset.id === 'high' ? 2.5 : preset.id === 'medium' ? 1.0 : 0.0,
-    roughness: 0.25,
+    emissiveIntensity: preset.id === 'high' ? 1.35 : preset.id === 'medium' ? 0.85 : 0.35,
+    roughness: 0.35,
     metalness: 0.15,
-    envMapIntensity: preset.envMapIntensity,
+    envMapIntensity: preset.envMapIntensity * 0.5,
   });
   const fixtureInst = new THREE.InstancedMesh(
     sharedGeo('emerg_fixture_bar', () => new THREE.BoxGeometry(0.6, 0.08, 0.2)),
@@ -1247,11 +1246,11 @@ export function buildSpaceshipWorld(
 
   const pooledLights: THREE.PointLight[] = [];
   for (let i = 0; i < POOL_LIGHT_COUNT; i++) {
-    const pl = new THREE.PointLight(0xffffff, 0, 12, 2.0);
+    const pl = new THREE.PointLight(0xffffff, 0, 12, 1.65);
     root.add(pl);
     pooledLights.push(pl);
   }
-  const pooledSparkLight = new THREE.PointLight(0x93c5fd, 0, 6.0, 2.0);
+  const pooledSparkLight = new THREE.PointLight(0x93c5fd, 0, 6.0, 1.8);
   root.add(pooledSparkLight);
 
   const fixtureSpecs: EmergencyFixtureSpec[] = EMERGENCY_LIGHTS.map((lp, idx) => {
@@ -1281,7 +1280,7 @@ export function buildSpaceshipWorld(
   fixtureInst.matrixAutoUpdate = false;
   root.add(fixtureInst);
 
-  const hemi = new THREE.HemisphereLight(0x1e2c42, 0x050608, 0.16);
+  const hemi = new THREE.HemisphereLight(0x24344d, 0x06080c, 0.22);
   root.add(hemi);
 
   let doorOpenAmount = 0;
@@ -1347,7 +1346,7 @@ export function buildSpaceshipWorld(
     },
     spawnDroppedSupply: (type: SupplyType, x: number, z: number) => {
       const mesh = createSupplyPickupModel(type);
-      const pos = new THREE.Vector3(x, 0.16, z);
+      const pos = new THREE.Vector3(x, 0.015, z);
       mesh.position.copy(pos);
       root.add(mesh);
       worldSupplies.push({
@@ -1376,7 +1375,7 @@ export function buildSpaceshipWorld(
       }
       distScratch.sort((a, b) => a.distSq - b.distSq);
 
-      const lightMult = preset.id === 'high' ? 1.4 : preset.id === 'medium' ? 1.1 : 0.8;
+      const lightMult = preset.id === 'high' ? 0.92 : preset.id === 'medium' ? 0.78 : 0.62;
       const alarmPulse = 0.55 + Math.sin(elapsed * 5.2) * 0.45;
       for (let slot = 0; slot < POOL_LIGHT_COUNT; slot++) {
         const pl = pooledLights[slot];
@@ -1423,13 +1422,25 @@ export function buildSpaceshipWorld(
     rebuildTextures: (nextTextures: ProceduralTextureSet) => {
       floorMat.map = nextTextures.floorColor;
       floorMat.roughnessMap = nextTextures.floorRoughness;
+      if (!isLow) {
+        floorMat.normalMap = nextTextures.floorNormal;
+        floorMat.aoMap = nextTextures.floorAO;
+      }
       floorMat.needsUpdate = true;
 
       ceilMat.map = nextTextures.ceilingColor;
+      if (!isLow) {
+        ceilMat.normalMap = nextTextures.ceilingNormal;
+        ceilMat.aoMap = nextTextures.ceilingAO;
+      }
       ceilMat.needsUpdate = true;
 
       wallMat.map = nextTextures.wallColor;
       wallMat.bumpMap = nextTextures.wallBump;
+      if (!isLow) {
+        wallMat.normalMap = nextTextures.wallNormal;
+        wallMat.aoMap = nextTextures.wallAO;
+      }
       wallMat.needsUpdate = true;
 
       hazardMat.map = nextTextures.hazardColor;
@@ -1487,6 +1498,53 @@ export function buildSpaceshipWorld(
           pm.emissiveIntensity = 0.35;
         });
       });
+    },
+    restoreWorldState: (saved) => {
+      const openedMap = new Map(saved.openedDrawers.map((d) => [d.id, d]));
+      for (const d of drawers) {
+        const entry = openedMap.get(d.id);
+        if (!entry) continue;
+        d.opened = true;
+        d.openProgress = 1;
+        d.rig.drawerGroup.position.z = 0.46;
+        d.loot = entry.loot;
+        d.lootTaken = entry.lootTaken;
+        if (d.lootMesh) {
+          d.rig.itemAnchor.remove(d.lootMesh);
+          d.lootMesh = null;
+        }
+        if (entry.loot && !entry.lootTaken) {
+          d.lootMesh = createSupplyPickupModel(entry.loot);
+          d.lootMesh.visible = true;
+          d.rig.itemAnchor.add(d.lootMesh);
+        }
+        const emptyOrTaken = !entry.loot || entry.lootTaken;
+        d.rig.ledMat.color.setHex(emptyOrTaken ? 0x334155 : 0x10b981);
+        d.rig.ledMat.emissive.setHex(emptyOrTaken ? 0x1e293b : 0x10b981);
+      }
+
+      const collectedSet = new Set(saved.collectedSupplyIds);
+      for (const ws of worldSupplies) {
+        if (collectedSet.has(ws.id)) {
+          ws.collected = true;
+          ws.mesh.visible = false;
+        }
+      }
+
+      for (const ds of saved.droppedSupplies) {
+        const mesh = createSupplyPickupModel(ds.type);
+        const pos = new THREE.Vector3(ds.x, 0.015, ds.z);
+        mesh.position.copy(pos);
+        root.add(mesh);
+        worldSupplies.push({
+          id: `drop_${nextDropId++}`,
+          type: ds.type,
+          mesh,
+          position: pos,
+          collected: false,
+          isDrop: true,
+        });
+      }
     },
     update: (
       dt: number,
@@ -1584,8 +1642,11 @@ export function buildSpaceshipWorld(
         const ws = worldSupplies[i];
         if (!ws.collected) {
           ws.mesh.rotation.y = elapsed * 1.1 + i;
-          const baseY = ws.isDrop ? 0.16 : 0.39;
-          ws.mesh.position.y = baseY + Math.sin(elapsed * 2.4 + i) * 0.03;
+          if (ws.isDrop) {
+            ws.mesh.position.y = 0.015 + Math.abs(Math.sin(elapsed * 2.2 + i)) * 0.012;
+          } else {
+            ws.mesh.position.y = 0.385 + Math.abs(Math.sin(elapsed * 2.4 + i)) * 0.015;
+          }
         }
       }
     },
