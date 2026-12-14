@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "lan:deploy": "wrangler deploy",
+    "lan:deploy": "wrangler deploy --config wrangler.toml",
     "lan:dev": "wrangler dev src/index.ts"
   },
   "dependencies": {
