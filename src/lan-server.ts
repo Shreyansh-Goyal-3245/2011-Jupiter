@@ -64,7 +64,8 @@ interface ClientRecord {
   username: string;
   roomId: string | null;
   connected: boolean;
-  disconnectTimer: number | null;
+  disconnectTimer: ReturnType<typeof setTimeout> | null;
+  socket: WebSocket | null;
 }
 
 const RECONNECT_GRACE_MS = 30_000;
@@ -175,7 +176,7 @@ function makeSaveId(): string {
   return `save_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function makeInviteCode(): string {
+function makeInviteCode(existingCodes: string[]): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   for (let attempt = 0; attempt < 24; attempt++) {
     let code = '';
@@ -183,12 +184,10 @@ function makeInviteCode(): string {
       code += chars[Math.floor(Math.random() * chars.length)];
     }
     if (!code) continue;
-    if (!makeInviteCode.rooms.some((r) => r.inviteCode === code)) return code;
+    if (!existingCodes.includes(code)) return code;
   }
   return Math.random().toString(36).slice(2, 8).toUpperCase();
 }
-
-(makeInviteCode as any).rooms = new Map();
 
 function validateAccessForSavedRoom(
   save: OnlineSavedSessionRecord,
@@ -211,17 +210,17 @@ function validateAccessForSavedRoom(
 }
 
 export class LanServer {
-  private state: DurableObjectState;
+  private state: any;
   private env: any;
 
   clients = new Map<string, ClientRecord>();
   rooms = new Map<string, RoomRecord>();
   onlineSaves = new Map<string, OnlineSavedSessionRecord>();
   savedSessionsCorruptCount = 0;
-  wsToClientId = new WeakMap<WebSocket, string>();
+  wsToClientId = new Map<WebSocket, string>();
   clientToWs = new Map<string, WebSocket>();
 
-  constructor(state: DurableObjectState, env: any) {
+  constructor(state: any, env: any) {
     this.state = state;
     this.env = env;
     this.state.blockConcurrencyWhile(this.loadState());
@@ -242,11 +241,25 @@ export class LanServer {
     if (typeof corrupt === 'number') {
       this.savedSessionsCorruptCount = corrupt;
     }
+    const storedRooms = await this.state.storage.get('rooms');
+    if (storedRooms && Array.isArray(storedRooms)) {
+      for (const room of storedRooms) {
+        if (room && typeof room === 'object' && room.id) {
+          this.rooms.set(room.id, room as RoomRecord);
+        }
+      }
+    }
   }
 
-  private async persistState(): Promise<void> {
-    await this.state.storage.put('onlineSaves', Array.from(this.onlineSaves.values()));
-    await this.state.storage.put('savedSessionsCorruptCount', this.savedSessionsCorruptCount);
+  private async persistState(): Promise<boolean> {
+    try {
+      await this.state.storage.put('onlineSaves', Array.from(this.onlineSaves.values()));
+      await this.state.storage.put('savedSessionsCorruptCount', this.savedSessionsCorruptCount);
+      await this.state.storage.put('rooms', Array.from(this.rooms.values()));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -296,19 +309,20 @@ export class LanServer {
 
       let record = this.clients.get(requestedId);
       const existingWs = this.clientToWs.get(requestedId);
+
       if (record) {
         if (record.disconnectTimer) {
           clearTimeout(record.disconnectTimer);
           record.disconnectTimer = null;
         }
-        if (existingWs && existingWs !== ws && existingWs !== ws) {
+        if (existingWs && existingWs !== ws) {
           try {
-            (existingWs as any).close();
+            existingWs.close();
           } catch {
-            // ignore
+            // ignore old socket close failure
           }
         }
-        record.socket = ws;
+        record.socket = ws as any;
         record.username = username;
         record.connected = true;
       } else {
@@ -318,6 +332,7 @@ export class LanServer {
           roomId: null,
           connected: true,
           disconnectTimer: null,
+          socket: ws as any,
         };
         this.clients.set(requestedId, record);
       }
@@ -395,7 +410,7 @@ export class LanServer {
       }
       const roomName = sanitizeLabel(msg.roomName, `${client.username}'s PARTY`, 26);
       const roomId = makeRoomId();
-      const inviteCode = makeInviteCode();
+      const inviteCode = makeInviteCode(Array.from(this.rooms.values()).map((r) => r.inviteCode));
       const room: RoomRecord = {
         id: roomId,
         inviteCode,
@@ -571,10 +586,10 @@ export class LanServer {
         }
       }
 
-      const targetClient = this.clients.get(targetId);
-      if (targetClient && targetClient.roomId === room.id) {
+      const targetWs = this.clientToWs.get(targetId);
+      if (targetWs) {
         this.removeMemberFromRoom(targetId);
-        this.sendJson(targetClient.socket, {
+        this.sendJson(targetWs, {
           type: 'kicked',
           roomName: room.name,
         });
@@ -591,8 +606,8 @@ export class LanServer {
       const room = this.rooms.get(client.roomId);
       if (!room) return;
       const targetId = String(msg.targetId || '');
-      const targetClient = this.clients.get(targetId);
-      if (!targetClient || !targetClient.connected) {
+      const targetRecord = this.clients.get(targetId);
+      if (!targetRecord || !targetRecord.connected) {
         this.sendJson(ws, { type: 'error', message: 'Player is no longer online.' });
         return;
       }
@@ -609,14 +624,17 @@ export class LanServer {
           }
         }
       }
-      this.sendJson(targetClient.socket, {
-        type: 'invite',
-        fromUsername: client.username,
-        roomId: room.id,
-        inviteCode: room.inviteCode,
-        roomName: room.name,
-        timestamp: Date.now(),
-      });
+      const targetWs = this.clientToWs.get(targetId);
+      if (targetWs) {
+        this.sendJson(targetWs, {
+          type: 'invite',
+          fromUsername: client.username,
+          roomId: room.id,
+          inviteCode: room.inviteCode,
+          roomName: room.name,
+          timestamp: Date.now(),
+        });
+      }
       return;
     }
 
@@ -666,12 +684,15 @@ export class LanServer {
       for (const member of room.players) {
         const target = this.clients.get(member.id);
         if (target) {
-          this.sendJson(target.socket, {
-            type: 'match_started',
-            room: roomDto,
-            localSlotIndex: member.slotIndex,
-            initialState: linkedSave ? linkedSave.matchState : null,
-          });
+          const targetWs = this.clientToWs.get(member.id);
+          if (targetWs) {
+            this.sendJson(targetWs, {
+              type: 'match_started',
+              room: roomDto,
+              localSlotIndex: member.slotIndex,
+              initialState: linkedSave ? linkedSave.matchState : null,
+            });
+          }
         }
       }
       this.broadcastLobbyState();
@@ -875,10 +896,10 @@ export class LanServer {
 
       const activeRoom = Array.from(this.rooms.values()).find((r) => r.savedSessionId === save.saveId);
       if (activeRoom) {
-        const targetClient = this.clients.get(targetClientId);
-        if (targetClient && targetClient.roomId === activeRoom.id) {
+        const targetWs = this.clientToWs.get(targetClientId);
+        if (targetWs) {
           this.removeMemberFromRoom(targetClientId);
-          this.sendJson(targetClient.socket, {
+          this.sendJson(targetWs, {
             type: 'kicked',
             roomName: activeRoom.name,
           });
@@ -940,10 +961,10 @@ export class LanServer {
       });
       for (const member of room.players) {
         if (member.id === client.id) continue;
-        const target = this.clients.get(member.id);
-        if (target?.socket) {
+        const targetWs = this.clientToWs.get(member.id);
+        if (targetWs) {
           try {
-            target.socket.send(packet);
+            targetWs.send(packet);
           } catch {
             // ignore
           }
@@ -962,14 +983,17 @@ export class LanServer {
       if (!host || host.id === client.id) return;
 
       const pose = (msg.pose && typeof msg.pose === 'object' ? msg.pose : {}) as Record<string, unknown>;
-      this.sendJson(host.socket, {
-        type: 'client_pose',
-        pose: {
-          ...pose,
-          slotIndex: member.slotIndex,
-          username: member.username,
-        },
-      });
+      const hostWs = this.clientToWs.get(room.hostId);
+      if (hostWs) {
+        this.sendJson(hostWs, {
+          type: 'client_pose',
+          pose: {
+            ...pose,
+            slotIndex: member.slotIndex,
+            username: member.username,
+          },
+        });
+      }
       return;
     }
 
@@ -983,13 +1007,16 @@ export class LanServer {
       if (!host || host.id === client.id) return;
 
       const action = (msg.action && typeof msg.action === 'object' ? msg.action : {}) as Record<string, unknown>;
-      this.sendJson(host.socket, {
-        type: 'client_action',
-        action: {
-          ...action,
-          slotIndex: member.slotIndex,
-        },
-      });
+      const hostWs = this.clientToWs.get(room.hostId);
+      if (hostWs) {
+        this.sendJson(hostWs, {
+          type: 'client_action',
+          action: {
+            ...action,
+            slotIndex: member.slotIndex,
+          },
+        });
+      }
     }
   }
 
@@ -997,10 +1024,9 @@ export class LanServer {
     const clientId = this.wsToClientId.get(ws);
     if (!clientId) return;
     const client = this.clients.get(clientId);
-    if (!client || client.socket !== ws) return;
+    if (!client) return;
 
     client.connected = false;
-    client.socket = null;
 
     if (client.roomId) {
       const room = this.rooms.get(client.roomId);
@@ -1013,6 +1039,8 @@ export class LanServer {
       }
     }
 
+    this.wsToClientId.delete(ws);
+    this.clientToWs.delete(clientId);
     this.broadcastLobbyState();
 
     if (client.disconnectTimer) clearTimeout(client.disconnectTimer);

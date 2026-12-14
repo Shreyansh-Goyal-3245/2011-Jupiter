@@ -155,7 +155,10 @@ class LanNetworkClient {
     if (typeof window === 'undefined') return '';
     const configured = (window as any).VITE_LAN_WS_URL || import.meta.env?.VITE_LAN_WS_URL;
     if (configured) return configured.replace(/\/$/, '');
-    // Default to the deployed Cloudflare Workers LAN server
+    // On localhost dev, use the local server. On production, use the Cloudflare Worker.
+    if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      return 'http://localhost:3000';
+    }
     return 'https://jupiter-lan.shreyansh-goyal-3245.workers.dev';
   }
 
