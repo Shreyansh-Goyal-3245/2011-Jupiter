@@ -117,13 +117,8 @@ class LanNetworkClient {
     this.enabled = true;
 
     if (this.isStaticHosting()) {
-      this.setState({
-        connected: false,
-        reconnecting: false,
-        error:
-          'LAN multiplayer unavailable on this static deployment. Self-host server.ts on your network for LAN co-op.',
-      });
-      return;
+      // Allow LAN on static hosting via Cloudflare Workers + Durable Objects
+      // WebSocket URL is configured via VITE_LAN_WS_URL environment variable
     }
 
     if (!this.lanInfoFetched) {
@@ -154,6 +149,27 @@ class LanNetworkClient {
       host.endsWith('.netlify.app') ||
       host.endsWith('.vercel.app')
     );
+  }
+
+  private getLanBaseUrl(): string {
+    if (typeof window === 'undefined') return '';
+    const configured = (window as any).VITE_LAN_WS_URL || import.meta.env?.VITE_LAN_WS_URL;
+    if (configured) return configured.replace(/\/$/, '');
+    // Default to the deployed Cloudflare Workers LAN server
+    return 'https://jupiter-lan.shreyansh-goyal-3245.workers.dev';
+  }
+
+  private getWsUrl(): string {
+    const base = this.getLanBaseUrl();
+    if (base) return `${base.replace(/^http/, 'ws')}/ws`;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws`;
+  }
+
+  private getApiUrl(path: string): string {
+    const base = this.getLanBaseUrl();
+    if (base) return `${base}${path}`;
+    return path;
   }
 
   public disconnect(): void {
@@ -191,7 +207,7 @@ class LanNetworkClient {
   private async refreshLanInfo(): Promise<void> {
     if (typeof window === 'undefined') return;
     try {
-      const res = await fetch('/api/lan-info');
+      const res = await fetch(this.getApiUrl('/api/lan-info'));
       if (!res.ok) return;
       const data = (await res.json()) as { urls?: string[] };
       if (Array.isArray(data.urls)) {
@@ -209,8 +225,7 @@ class LanNetworkClient {
       this.reconnectTimer = null;
     }
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws`;
+    const wsUrl = this.getWsUrl();
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
 

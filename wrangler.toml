@@ -1,0 +1,11 @@
+name = "jupiter-lan"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+[[durable_objects.bindings]]
+name = "LAN_SERVER"
+class_name = "LanServer"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LanServer"]
