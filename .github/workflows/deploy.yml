@@ -1,8 +1,9 @@
-name: Deploy LAN Worker
+name: Deploy LAN Worker + Pages
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   deploy:
@@ -14,13 +15,35 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Install dependencies
-        run: npm ci --legacy-peer-deps
+        run: npm ci --package-lock=false
 
-      - name: Publish to Cloudflare Workers
+      - name: Typecheck (tsc)
+        run: npm run lint
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Deploy Cloudflare Worker (LAN server)
+        if: secrets.CLOUDFLARE_API_TOKEN != ''
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           command: deploy --config wrangler.toml
+
+      - name: Deploy to Cloudflare Pages
+        if: secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != ''
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name 2011-jupiter
+
+      - name: Warn if deploy secrets missing
+        if: secrets.CLOUDFLARE_API_TOKEN == '' || secrets.CLOUDFLARE_ACCOUNT_ID == ''
+        run: |
+          echo "WARNING: CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is missing."
+          echo "Skipping Cloudflare Worker and Pages deployment."
+          echo "Add secrets at: https://github.com/Shreyansh-Goyal-3245/2011-Jupiter/settings/secrets/actions"
