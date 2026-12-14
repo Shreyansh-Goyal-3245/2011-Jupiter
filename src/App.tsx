@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ContinueModal } from './components/ContinueModal';
+import { CrewSelectModal } from './components/CrewSelectModal';
 import { GameHUD } from './components/GameHUD';
 import { LanLobbyModal } from './components/LanLobbyModal';
 import { MainMenu } from './components/MainMenu';
-import { MissionPuzzleModal } from './components/MissionPuzzleModal';
 import { MobileControls } from './components/MobileControls';
 import {
   ControlsModal,
@@ -54,6 +54,11 @@ export default function App() {
   const [showControls, setShowControls] = useState(false);
   const [showLanLobby, setShowLanLobby] = useState(false);
   const [showContinueModal, setShowContinueModal] = useState(false);
+  const [pendingCrewSelect, setPendingCrewSelect] = useState<{
+    count: PlayerCount;
+    save?: OfflineSaveRecord;
+  } | null>(null);
+  const [highlightedDevices, setHighlightedDevices] = useState<Record<string, number>>({});
   const [menuNotice, setMenuNotice] = useState<string | null>(null);
   const [saveStatusMsg, setSaveStatusMsg] = useState<string | null>(null);
   const [offlineSavesState, setOfflineSavesState] = useState<OfflineSavesLoadResult>(() =>
@@ -63,7 +68,6 @@ export default function App() {
   const [menuFocus, setMenuFocus] = useState(() =>
     loadOfflineSaves().saves.length > 0 ? 1 : 2
   );
-  const [expandedMinimaps, setExpandedMinimaps] = useState<Record<number, boolean>>({});
 
   const refreshOfflineSaves = useCallback(() => {
     setOfflineSavesState(loadOfflineSaves());
@@ -91,7 +95,7 @@ export default function App() {
       title: MISSION_SEQUENCE[0].title,
       location: MISSION_SEQUENCE[0].location,
       progress: 0,
-      progressMax: 4,
+      progressMax: 5,
       escapePhase: false,
       escapeKeyStatus: 'unfound',
       escapeKeyHolderLabel: null,
@@ -125,14 +129,19 @@ export default function App() {
 
     const engine = new JupiterGameEngine(el, (snapshot) => {
       setHud(snapshot);
-      if (snapshot.phase === 'menu' && snapshot.joinedSlots.length > 0) {
-        setSelectedPlayers((prev) =>
-          Math.max(prev, Math.min(4, snapshot.joinedSlots.length)) as PlayerCount
-        );
-      }
-      if (snapshot.phase !== 'playing') {
-        setExpandedMinimaps({});
-      }
+    });
+    const unsubPing = engine.onDevicePing((deviceId) => {
+      const expiresAt = Date.now() + 850;
+      setHighlightedDevices((prev) => ({ ...prev, [deviceId]: expiresAt }));
+      window.setTimeout(() => {
+        setHighlightedDevices((prev) => {
+          const cur = prev[deviceId];
+          if (!cur || cur > Date.now()) return prev;
+          const next = { ...prev };
+          delete next[deviceId];
+          return next;
+        });
+      }, 880);
     });
     engine.setLanCallbacks({
       onHostMatchState: (state) => lanClient.sendMatchState(state),
@@ -142,10 +151,32 @@ export default function App() {
     engineRef.current = engine;
 
     return () => {
+      unsubPing();
       engine.dispose();
       engineRef.current = null;
     };
   }, []);
+
+  // Only allow unjoined inputs to auto-join while directly on the Main Menu with no modal open
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const canJoin =
+      hud.phase === 'menu' &&
+      !pendingCrewSelect &&
+      !showContinueModal &&
+      !showSettings &&
+      !showControls &&
+      !showLanLobby;
+    engine.setAllowJoining(canJoin);
+  }, [
+    hud.phase,
+    pendingCrewSelect,
+    showContinueModal,
+    showSettings,
+    showControls,
+    showLanLobby,
+  ]);
 
   // Refresh saved runs summary whenever returning to Main Menu
   useEffect(() => {
@@ -177,7 +208,6 @@ export default function App() {
         setShowContinueModal(false);
         setShowSettings(false);
         setShowControls(false);
-        setExpandedMinimaps({});
         setSaveStatusMsg(null);
         engine.startLanMatch(
           isHost ? 'host' : 'client',
@@ -191,7 +221,6 @@ export default function App() {
         const isHost = ev.room.hostId === lanClient.getState().clientId;
         setShowLanLobby(false);
         setShowContinueModal(false);
-        setExpandedMinimaps({});
         setSaveStatusMsg(null);
         engine.startLanMatch(
           isHost ? 'host' : 'client',
@@ -236,41 +265,46 @@ export default function App() {
     return engineRef.current.onMenuNav(cb);
   }, []);
 
-  const handleToggleMinimap = useCallback(
-    (playerId?: number) => {
-      if (hud.phase !== 'playing') return;
-      const localPlayers = hud.players.filter((p) => !p.isRemote);
-      const targetId = playerId ?? localPlayers[0]?.id ?? 0;
-      setExpandedMinimaps((prev) => {
-        const willExpand = !prev[targetId];
-        if (willExpand && hud.activeInputMode === 'keyboard_mouse') {
-          engineRef.current?.releasePointerLock();
-        }
-        return { ...prev, [targetId]: willExpand };
-      });
-    },
-    [hud.phase, hud.players, hud.activeInputMode]
-  );
-
   const startFreshGameConfirmed = useCallback(
-    (count: PlayerCount) => {
+    (count: PlayerCount, selectedDeviceIds?: string[]) => {
       soundEngine.unlock();
       setMenuNotice(null);
       setSaveStatusMsg(null);
+      setPendingCrewSelect(null);
       setShowContinueModal(false);
       setShowSettings(false);
       setShowControls(false);
       setShowLanLobby(false);
-      setExpandedMinimaps({});
-      engineRef.current?.startNewGame(count);
+      const res = engineRef.current?.startNewGame(count, selectedDeviceIds);
+      if (res && !res.ok) {
+        setMenuNotice(res.error || 'Unable to start match.');
+        return;
+      }
       refreshOfflineSaves();
     },
     [refreshOfflineSaves]
   );
 
   const handleStartNewGameClick = useCallback(() => {
-    startFreshGameConfirmed(selectedPlayers);
-  }, [selectedPlayers, startFreshGameConfirmed]);
+    const joined = engineRef.current?.getInputManager().getJoinedSlots() ?? hud.joinedSlots;
+    if (joined.length < selectedPlayers) {
+      setMenuNotice(
+        joined.length === 0
+          ? 'NO INPUT DEVICES IN DYNAMIC INPUT ROSTER. PRESS A KEY, MOUSE, OR CONTROLLER BUTTON ON MAIN MENU TO JOIN FIRST.'
+          : `NEED ${selectedPlayers} INPUT DEVICES IN DYNAMIC INPUT ROSTER FOR ${selectedPlayers}P (${joined.length}/${selectedPlayers} READY).`
+      );
+      return;
+    }
+    if (joined.length > selectedPlayers) {
+      setMenuNotice(null);
+      setPendingCrewSelect({ count: selectedPlayers });
+      return;
+    }
+    startFreshGameConfirmed(
+      selectedPlayers,
+      joined.map((s) => s.deviceId)
+    );
+  }, [selectedPlayers, hud.joinedSlots, startFreshGameConfirmed]);
 
   const handleOpenContinueModal = useCallback(() => {
     refreshOfflineSaves();
@@ -288,21 +322,65 @@ export default function App() {
     (save: OfflineSaveRecord, requestedCount: PlayerCount): string | null => {
       const engine = engineRef.current;
       if (!engine) return 'Game engine is initializing.';
+      const joined = engine.getInputManager().getJoinedSlots();
+      if (joined.length < requestedCount) {
+        return `Need ${requestedCount} input device${requestedCount > 1 ? 's' : ''} in Dynamic Input Roster for ${requestedCount}P (${joined.length}/${requestedCount} ready).`;
+      }
+      if (joined.length > requestedCount) {
+        setMenuNotice(null);
+        setShowContinueModal(false);
+        setPendingCrewSelect({ count: requestedCount, save });
+        return null;
+      }
       soundEngine.unlock();
-      const result = engine.continueOfflineSavedGame(save, requestedCount);
+      const result = engine.continueOfflineSavedGame(
+        save,
+        requestedCount,
+        joined.map((s) => s.deviceId)
+      );
       if (!result.ok) {
         return result.error || 'Unable to resume this saved run.';
       }
       setMenuNotice(null);
       setSaveStatusMsg(null);
+      setPendingCrewSelect(null);
       setShowContinueModal(false);
       setShowSettings(false);
       setShowControls(false);
       setShowLanLobby(false);
-      setExpandedMinimaps({});
       return null;
     },
     []
+  );
+
+  const handleConfirmCrewSelect = useCallback(
+    (selectedDeviceIds: string[]) => {
+      if (!pendingCrewSelect) return;
+      const engine = engineRef.current;
+      if (!engine) return;
+      if (pendingCrewSelect.save) {
+        soundEngine.unlock();
+        const res = engine.continueOfflineSavedGame(
+          pendingCrewSelect.save,
+          pendingCrewSelect.count,
+          selectedDeviceIds
+        );
+        setPendingCrewSelect(null);
+        if (!res.ok) {
+          setMenuNotice(res.error || 'Unable to resume saved run.');
+          return;
+        }
+        setMenuNotice(null);
+        setSaveStatusMsg(null);
+        setShowContinueModal(false);
+        setShowSettings(false);
+        setShowControls(false);
+        setShowLanLobby(false);
+      } else {
+        startFreshGameConfirmed(pendingCrewSelect.count, selectedDeviceIds);
+      }
+    },
+    [pendingCrewSelect, startFreshGameConfirmed]
   );
 
   const handleOpenSavedOnlineSession = useCallback((saveId: string) => {
@@ -351,27 +429,17 @@ export default function App() {
     setSaveStatusMsg('SAVING ONLINE PROGRESS TO SERVER...');
   }, [lanLobby.currentRoom?.name, settings.username]);
 
-  // Global Pause, Minimap & Main Menu controller/keyboard navigation
+  // Global Pause & Main Menu controller/keyboard navigation
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
 
     return engine.onMenuNav((ev) => {
-      if (ev === 'minimap') {
-        if (
-          hud.phase === 'playing' &&
-          !hud.activePuzzle &&
-          !showSettings &&
-          !showControls &&
-          !showLanLobby &&
-          !showContinueModal
-        ) {
-          handleToggleMinimap();
-        }
-        return;
-      }
-
       if (ev === 'pause') {
+        if (pendingCrewSelect) {
+          setPendingCrewSelect(null);
+          return;
+        }
         if (showContinueModal) {
           setShowContinueModal(false);
           return;
@@ -388,14 +456,6 @@ export default function App() {
           setShowControls(false);
           return;
         }
-        if (Object.values(expandedMinimaps).some(Boolean)) {
-          setExpandedMinimaps({});
-          return;
-        }
-        if (hud.activePuzzle) {
-          engine.closeMissionPuzzle();
-          return;
-        }
         if (hud.phase === 'playing') {
           setSaveStatusMsg(null);
           engine.setPhase('paused');
@@ -407,6 +467,7 @@ export default function App() {
 
       if (
         hud.phase === 'menu' &&
+        !pendingCrewSelect &&
         !showSettings &&
         !showControls &&
         !showLanLobby &&
@@ -414,18 +475,28 @@ export default function App() {
       ) {
         if (ev === 'up') {
           setMenuFocus((idx) => {
+            if (idx === 11) return 10;
+            if (idx === 0) return menuNotice ? 11 : 10;
             if (idx === 1) return 0;
             if (idx === 2) return 1;
             if (idx === 3 || idx === 4) return 2;
             if (idx === 5) return 3;
-            return 5;
+            if (idx === 6) return 5;
+            if (idx === 7) return settings.localNetworkEnabled ? 6 : 5;
+            if (idx > 7 && idx <= 10) return idx - 1;
+            return 0;
           });
         } else if (ev === 'down') {
           setMenuFocus((idx) => {
+            if (idx === 11) return 0;
             if (idx === 0) return 1;
             if (idx === 1) return 2;
             if (idx === 2) return 3;
             if (idx === 3 || idx === 4) return 5;
+            if (idx === 5) return settings.localNetworkEnabled ? 6 : 7;
+            if (idx === 6) return 7;
+            if (idx >= 7 && idx < 10) return idx + 1;
+            if (idx === 10) return menuNotice ? 11 : 0;
             return 0;
           });
         } else if (ev === 'left') {
@@ -433,15 +504,41 @@ export default function App() {
             setSelectedPlayers((c) => (c > 1 ? ((c - 1) as PlayerCount) : 4));
           } else if (menuFocus === 4) {
             setMenuFocus(3);
+          } else if (menuFocus === 7) {
+            setMenuFocus(2);
+          } else if (menuFocus === 8) {
+            setMenuFocus(4);
+          } else if (menuFocus === 9) {
+            setMenuFocus(5);
+          } else if (menuFocus === 10) {
+            setMenuFocus(settings.localNetworkEnabled ? 6 : 5);
           }
         } else if (ev === 'right') {
           if (menuFocus === 0) {
             setSelectedPlayers((c) => (c < 4 ? ((c + 1) as PlayerCount) : 1));
           } else if (menuFocus === 3) {
             setMenuFocus(4);
+          } else if (menuFocus === 1 || menuFocus === 2) {
+            setMenuFocus(7);
+          } else if (menuFocus === 4) {
+            setMenuFocus(8);
+          } else if (menuFocus === 5) {
+            setMenuFocus(9);
+          } else if (menuFocus === 6) {
+            setMenuFocus(10);
+          }
+        } else if (ev === 'back') {
+          if (menuFocus >= 7 && menuFocus <= 10) {
+            setMenuFocus(2);
+          } else if (menuNotice) {
+            setMenuNotice(null);
+            if (menuFocus === 11) setMenuFocus(1);
           }
         } else if (ev === 'confirm') {
-          if (menuFocus === 0 || menuFocus === 2) {
+          if (menuFocus === 11) {
+            setMenuNotice(null);
+            setMenuFocus(1);
+          } else if (menuFocus === 0 || menuFocus === 2) {
             handleStartNewGameClick();
           } else if (menuFocus === 1) {
             handleOpenContinueModal();
@@ -450,38 +547,46 @@ export default function App() {
           } else if (menuFocus === 4) {
             setShowControls(true);
           } else if (menuFocus === 5) {
-            if (!settings.localNetworkEnabled) {
-              const next = { ...settings, localNetworkEnabled: true };
-              setSettings(next);
-              savePersistedSettings(next);
-              engineRef.current?.updateSettings(next);
+            const nextEnabled = !settings.localNetworkEnabled;
+            handleSettingsChange({ ...settings, localNetworkEnabled: nextEnabled });
+          } else if (menuFocus === 6) {
+            if (settings.localNetworkEnabled) {
+              setShowLanLobby(true);
             }
-            setShowLanLobby(true);
+          } else if (menuFocus >= 7 && menuFocus <= 10) {
+            const slotIdx = menuFocus - 7;
+            const slot = hud.joinedSlots[slotIdx];
+            if (slot) {
+              engine.removePlayerSlot(slot.slotIndex);
+            } else {
+              engine.rejoinPrimaryInput(hud.activeInputMode === 'touch' ? 'touch' : 'keyboard_mouse');
+            }
           }
         }
       }
     });
   }, [
     hud.phase,
-    hud.activePuzzle,
+    hud.joinedSlots,
+    hud.activeInputMode,
     selectedPlayers,
+    pendingCrewSelect,
     showSettings,
     showControls,
     showLanLobby,
     showContinueModal,
-    expandedMinimaps,
     menuFocus,
+    menuNotice,
     settings,
-    handleToggleMinimap,
     handleStartNewGameClick,
     handleOpenContinueModal,
+    handleSettingsChange,
   ]);
 
   const handleQuitToMenu = () => {
     if (hud.isLanMatch) {
       lanClient.leaveRoom();
     }
-    setExpandedMinimaps({});
     setSaveStatusMsg(null);
     engineRef.current?.returnToMenu();
     refreshOfflineSaves();
@@ -534,14 +639,14 @@ export default function App() {
   );
 
   const localPlayers = hud.players.filter((p) => !p.isRemote);
-  const primaryTouchPlayer =
-    localPlayers.find((p) => p.deviceType === 'touch') ?? localPlayers[0] ?? null;
-  const anyExpandedMinimap = Object.values(expandedMinimaps).some(Boolean);
+  const primaryTouchPlayer = localPlayers.find((p) => p.deviceType === 'touch') ?? null;
+  const touchPlayerDoingPuzzle = Boolean(
+    hud.activePuzzle && primaryTouchPlayer && hud.activePuzzle.playerId === primaryTouchPlayer.id
+  );
   const showTouchOverlay =
     hud.phase === 'playing' &&
     hud.activeInputMode === 'touch' &&
-    !hud.activePuzzle &&
-    !anyExpandedMinimap &&
+    !touchPlayerDoingPuzzle &&
     !showSettings &&
     !showControls &&
     !showLanLobby &&
@@ -561,8 +666,10 @@ export default function App() {
           className={`fixed ${
             hud.phase === 'playing'
               ? hud.activeInputMode === 'touch'
-                ? 'top-[calc(8.6rem+env(safe-area-inset-top))] left-2'
-                : 'top-[calc(5.5rem+env(safe-area-inset-top))] left-2.5'
+                ? hud.isPortrait
+                  ? 'top-[calc(8.6rem+env(safe-area-inset-top))] left-2'
+                  : 'top-[calc(3.4rem+env(safe-area-inset-top))] left-1/2 -translate-x-1/2'
+                : 'top-[calc(6.6rem+env(safe-area-inset-top))] left-2.5'
               : 'top-10 right-3'
           } z-50 flex flex-col gap-1.5 pointer-events-none max-w-[230px] sm:max-w-[260px]`}
         >
@@ -597,6 +704,7 @@ export default function App() {
         <MainMenu
           playerCount={selectedPlayers}
           joinedSlots={hud.joinedSlots}
+          highlightedDeviceIds={highlightedDevices}
           activeInputMode={hud.activeInputMode}
           isPortrait={hud.isPortrait}
           focusIndex={menuFocus}
@@ -608,6 +716,7 @@ export default function App() {
           menuNotice={menuNotice}
           onSelectPlayerCount={setSelectedPlayers}
           onRemoveSlot={(idx) => engineRef.current?.removePlayerSlot(idx)}
+          onJoinPrimaryInput={(mode) => engineRef.current?.rejoinPrimaryInput(mode)}
           onContinueGame={handleOpenContinueModal}
           onStartGame={handleStartNewGameClick}
           onDismissNotice={() => setMenuNotice(null)}
@@ -623,22 +732,26 @@ export default function App() {
         />
       )}
 
-      {/* Active HUD */}
+      {/* Active HUD (including Per-Player Scoped Mission Tasks) */}
       {(hud.phase === 'playing' || hud.phase === 'paused') && (
         <GameHUD
           hud={hud}
           settings={settings}
-          expandedMinimaps={expandedMinimaps}
-          onToggleMinimap={handleToggleMinimap}
           onPause={() => {
             setSaveStatusMsg(null);
             engineRef.current?.setPhase('paused');
           }}
           onRequestPointerLock={() => engineRef.current?.requestPointerLock()}
+          onConnectWire={(l, r) => engineRef.current?.connectWirePuzzle(l, r)}
+          onSetCommsBand={(b, val) => engineRef.current?.setCommsBandPuzzle(b, val)}
+          onLockCommsBand={(b) => engineRef.current?.lockCommsBandPuzzle(b)}
+          onToggleValve={(v) => engineRef.current?.toggleExitValvePuzzle(v)}
+          onClosePuzzle={() => engineRef.current?.closeMissionPuzzle()}
+          subscribeNav={subscribeNav}
         />
       )}
 
-      {/* Touch Portrait / Mobile Controls (Hidden automatically on Keyboard+Mouse / Controller) */}
+      {/* Touch Portrait / Mobile Controls (Hidden automatically on Keyboard+Mouse / Controller or when Touch player is in task) */}
       {showTouchOverlay && primaryTouchPlayer && (
         <MobileControls
           player={primaryTouchPlayer}
@@ -650,18 +763,6 @@ export default function App() {
           onSelectSlot={handleSelectSlot}
           onClearTouchInputs={handleClearTouchInputs}
           onUnlockAudio={handleUnlockAudio}
-        />
-      )}
-
-      {/* Interactive Cooperative Mission Console Modal */}
-      {hud.phase === 'playing' && hud.activePuzzle && (
-        <MissionPuzzleModal
-          puzzle={hud.activePuzzle}
-          onConnectWire={(l, r) => engineRef.current?.connectWirePuzzle(l, r)}
-          onSetCommsBand={(b, val) => engineRef.current?.setCommsBandPuzzle(b, val)}
-          onToggleValve={(v) => engineRef.current?.toggleExitValvePuzzle(v)}
-          onClose={() => engineRef.current?.closeMissionPuzzle()}
-          subscribeNav={subscribeNav}
         />
       )}
 
@@ -698,6 +799,18 @@ export default function App() {
       )}
 
       {/* Modals */}
+      {pendingCrewSelect && hud.phase === 'menu' && (
+        <CrewSelectModal
+          targetCount={pendingCrewSelect.count}
+          modeLabel={pendingCrewSelect.save ? 'RESUME SAVED RUN' : 'NEW GAME'}
+          joinedSlots={hud.joinedSlots}
+          highlightedDeviceIds={highlightedDevices}
+          onConfirm={handleConfirmCrewSelect}
+          onCancel={() => setPendingCrewSelect(null)}
+          subscribeNav={subscribeNav}
+        />
+      )}
+
       {showContinueModal && (
         <ContinueModal
           offlineSaves={offlineSavesState.saves}
@@ -757,12 +870,14 @@ export default function App() {
           onDismissInvite={() => lanClient.dismissInvite()}
           onClearError={() => lanClient.clearError()}
           onClose={() => setShowLanLobby(false)}
+          subscribeNav={subscribeNav}
         />
       )}
 
       {showSettings && (
         <SettingsModal
           settings={settings}
+          activeInputMode={hud.activeInputMode}
           onChange={handleSettingsChange}
           onClose={() => setShowSettings(false)}
           subscribeNav={subscribeNav}

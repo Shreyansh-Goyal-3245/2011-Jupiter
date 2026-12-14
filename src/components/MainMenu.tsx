@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   AlertTriangle,
   Gamepad2,
@@ -25,9 +25,11 @@ import {
 interface MainMenuProps {
   playerCount: PlayerCount;
   joinedSlots: JoinedDeviceSlot[];
+  highlightedDeviceIds: Record<string, number>;
   activeInputMode: InputDeviceType;
   isPortrait: boolean;
-  focusIndex: number; // 0: Crew, 1: Continue, 2: New Game, 3: Settings, 4: Controls, 5: Party Lobby
+  // 0: Crew, 1: Continue, 2: New Game, 3: Settings, 4: Controls, 5: LAN Toggle, 6: Open Lobby, 7..10: Roster P1..P4, 11: Dismiss Notice
+  focusIndex: number;
   localNetworkEnabled: boolean;
   lanLobby: LanLobbyState;
   savedSummary: SavedGameSummary | null;
@@ -36,6 +38,7 @@ interface MainMenuProps {
   menuNotice: string | null;
   onSelectPlayerCount: (count: PlayerCount) => void;
   onRemoveSlot: (slotIndex: number) => void;
+  onJoinPrimaryInput: (mode: 'keyboard_mouse' | 'touch') => void;
   onContinueGame: () => void;
   onStartGame: () => void;
   onDismissNotice: () => void;
@@ -56,6 +59,7 @@ function formatTime(sec: number): string {
 export const MainMenu: React.FC<MainMenuProps> = ({
   playerCount,
   joinedSlots,
+  highlightedDeviceIds,
   activeInputMode,
   isPortrait,
   focusIndex,
@@ -67,6 +71,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   menuNotice,
   onSelectPlayerCount,
   onRemoveSlot,
+  onJoinPrimaryInput,
   onContinueGame,
   onStartGame,
   onDismissNotice,
@@ -77,9 +82,20 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 }) => {
   const counts: PlayerCount[] = [1, 2, 3, 4];
   const isTouch = activeInputMode === 'touch';
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const target = rootRef.current?.querySelector(`[data-menu-focus="${focusIndex}"]`);
+    if (target instanceof HTMLElement) {
+      target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [focusIndex]);
 
   return (
-    <div className="fixed inset-0 z-20 flex flex-col justify-between p-3.5 sm:p-6 md:p-10 safe-pad pointer-events-none overflow-y-auto">
+    <div
+      ref={rootRef}
+      className="fixed inset-0 z-20 flex flex-col justify-between p-3.5 sm:p-6 md:p-10 safe-pad pointer-events-none overflow-y-auto"
+    >
       {/* Top header */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono tracking-[0.2em] text-slate-400 shrink-0">
         <span>USCSS JUPITER-2011 // DECK-04 (11 SECTORS)</span>
@@ -132,9 +148,14 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             Key during the Escape Phase, and reach the SE Airlock alive.
           </p>
 
-          {/* Menu Alert Notice (e.g., No Saved Game found on Continue) */}
+          {/* Menu Alert Notice */}
           {menuNotice && (
-            <div className="mb-3 flex items-center justify-between gap-2 bg-amber-950/75 border border-amber-400/80 px-3 py-2 font-mono text-[11px] text-amber-200">
+            <div
+              data-menu-focus={11}
+              className={`mb-3 flex items-center justify-between gap-2 bg-amber-950/75 border px-3 py-2 font-mono text-[11px] text-amber-200 ${
+                focusIndex === 11 ? 'border-white ring-2 ring-amber-300' : 'border-amber-400/80'
+              }`}
+            >
               <div className="flex items-center gap-2 min-w-0">
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
                 <span>{menuNotice}</span>
@@ -152,6 +173,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* Player count selector (Focus Index 0) */}
           <div
+            data-menu-focus={0}
             className={`mb-4 p-2 -m-2 transition-colors ${
               focusIndex === 0 ? 'ring-2 ring-sky-400 bg-sky-950/20' : ''
             }`}
@@ -189,10 +211,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </div>
           </div>
 
-          {/* Primary Menu Buttons: Continue (Focus 1), New Game (Focus 2), Settings (Focus 3), Controls (Focus 4) */}
+          {/* Primary Menu Buttons: Continue (1), New Game (2), Settings (3), Controls (4), LAN Toggle (5), Open Lobby (6) */}
           <div className="flex flex-col gap-2.5 mt-3">
             <button
               type="button"
+              data-menu-focus={1}
               onClick={onContinueGame}
               className={`w-full min-h-[48px] py-2.5 px-4 border font-mono text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                 offlineSaveCount > 0 || onlineSaveCount > 0
@@ -215,6 +238,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
             <button
               type="button"
+              data-menu-focus={2}
               onClick={onStartGame}
               className={`w-full min-h-[48px] py-3 px-5 bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-mono font-bold tracking-[0.2em] text-sm uppercase flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                 focusIndex === 2 ? 'ring-2 ring-white outline-none' : ''
@@ -227,6 +251,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
+                data-menu-focus={3}
                 onClick={onOpenSettings}
                 className={`min-h-[44px] py-2.5 px-4 bg-[#0d131d] hover:bg-[#151e2e] border text-slate-200 font-mono text-xs tracking-widest uppercase flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                   focusIndex === 3 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
@@ -237,6 +262,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               </button>
               <button
                 type="button"
+                data-menu-focus={4}
                 onClick={onOpenControls}
                 className={`min-h-[44px] py-2.5 px-4 bg-[#0d131d] hover:bg-[#151e2e] border text-slate-200 font-mono text-xs tracking-widest uppercase flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                   focusIndex === 4 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-700'
@@ -248,12 +274,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </div>
 
             {/* Online / Local Network Party System */}
-            <div
-              className={`border bg-[#0b1018] p-2.5 font-mono text-xs space-y-2 ${
-                focusIndex === 5 ? 'border-sky-400 ring-2 ring-sky-400' : 'border-slate-800'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
+            <div className="border border-slate-800 bg-[#0b1018] p-2.5 font-mono text-xs space-y-2">
+              <div
+                data-menu-focus={5}
+                className={`flex items-center justify-between gap-2 p-1 -m-1 transition-colors ${
+                  focusIndex === 5 ? 'ring-2 ring-sky-400 bg-sky-950/25' : ''
+                }`}
+              >
                 <div className="flex items-center gap-2 min-w-0">
                   {localNetworkEnabled && lanLobby.connected ? (
                     <Wifi className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -280,8 +307,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               {localNetworkEnabled && (
                 <button
                   type="button"
+                  data-menu-focus={6}
                   onClick={onOpenLanLobby}
-                  className="w-full min-h-[44px] py-2 px-3 bg-sky-700/35 hover:bg-sky-600/50 border border-sky-400/75 text-sky-200 font-bold tracking-widest uppercase flex items-center justify-between gap-2 cursor-pointer text-[11px]"
+                  className={`w-full min-h-[44px] py-2 px-3 bg-sky-700/35 hover:bg-sky-600/50 border border-sky-400/75 text-sky-200 font-bold tracking-widest uppercase flex items-center justify-between gap-2 cursor-pointer text-[11px] ${
+                    focusIndex === 6 ? 'ring-2 ring-white' : ''
+                  }`}
                 >
                   <span>OPEN PARTY LOBBY</span>
                   <span className="text-[10px] text-sky-300 tabular-nums">
@@ -295,8 +325,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </div>
         </div>
 
-        {/* Dynamic Input Device Join Roster */}
-        <div className="w-full max-w-lg lg:max-w-md pointer-events-auto bg-[#070a10]/92 border border-slate-700/75 p-3.5 sm:p-5 font-mono shadow-2xl mx-auto lg:mx-0">
+        {/* Dynamic Input Device Join Roster (Focus Indices 7..10) */}
+        <div
+          className={`w-full max-w-lg lg:max-w-md pointer-events-auto bg-[#070a10]/92 border p-3.5 sm:p-5 font-mono shadow-2xl mx-auto lg:mx-0 ${
+            focusIndex >= 7 && focusIndex <= 10 ? 'border-sky-400/80' : 'border-slate-700/75'
+          }`}
+        >
           <div className="flex items-center justify-between mb-2.5 border-b border-slate-800 pb-2">
             <span className="text-xs font-bold tracking-[0.18em] text-slate-200 uppercase">
               DYNAMIC INPUT ROSTER
@@ -308,26 +342,43 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           <div className="space-y-1.5 sm:space-y-2">
             {[0, 1, 2, 3].map((idx) => {
+              const slotFocusIdx = 7 + idx;
+              const isFocused = focusIndex === slotFocusIdx;
               const slot = joinedSlots[idx];
               if (!slot) {
                 return (
-                  <div
+                  <button
                     key={idx}
-                    className="flex items-center justify-between gap-2 px-3 py-2 bg-[#0b0f17] border border-dashed border-slate-800 text-[10px] sm:text-[11px] text-slate-500"
+                    type="button"
+                    data-menu-focus={slotFocusIdx}
+                    onClick={() => onJoinPrimaryInput(isTouch ? 'touch' : 'keyboard_mouse')}
+                    className={`w-full text-left flex items-center justify-between gap-2 px-3 py-2 bg-[#0b0f17] border border-dashed text-[10px] sm:text-[11px] transition-colors cursor-pointer ${
+                      isFocused
+                        ? 'border-sky-400 ring-2 ring-sky-400 text-sky-200'
+                        : 'border-slate-800 text-slate-500 hover:border-slate-600 hover:text-slate-300'
+                    }`}
                   >
                     <span>P{idx + 1} OPEN</span>
                     <span className="text-right">
                       {idx === 0 && isTouch
-                        ? 'TAP SCREEN OR CONNECT CONTROLLER'
-                        : 'PRESS KEY / MOUSE / PAD TO JOIN'}
+                        ? 'TAP HERE OR CONNECT CONTROLLER'
+                        : 'CLICK / PRESS KEY / PAD TO JOIN'}
                     </span>
-                  </div>
+                  </button>
                 );
               }
+              const isPinged = Boolean(highlightedDeviceIds[slot.deviceId]);
               return (
                 <div
                   key={slot.deviceId}
-                  className="flex items-center justify-between px-3 py-2 bg-[#0d1420] border border-slate-700/80 text-xs"
+                  data-menu-focus={slotFocusIdx}
+                  className={`flex items-center justify-between px-3 py-2 border text-xs transition-all ${
+                    isPinged
+                      ? 'border-amber-300 ring-2 ring-amber-300 bg-amber-500/20 shadow-[0_0_18px_rgba(251,191,36,0.3)]'
+                      : isFocused
+                        ? 'border-white ring-2 ring-sky-400 bg-sky-950/35'
+                        : 'bg-[#0d1420] border-slate-700/80'
+                  }`}
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span
@@ -346,18 +397,39 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     {!slot.connected && (
                       <span className="text-[10px] text-amber-400">(OFFLINE)</span>
                     )}
+                    {isPinged && (
+                      <span className="px-1.5 py-0.5 bg-amber-400 text-slate-950 text-[9px] font-black tracking-wider shrink-0">
+                        INPUT
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
                     onClick={() => onRemoveSlot(slot.slotIndex)}
                     title="Leave slot"
-                    className="text-slate-500 hover:text-red-400 p-1 min-w-[32px] min-h-[32px] flex items-center justify-center cursor-pointer"
+                    className={`p-1 min-w-[32px] min-h-[32px] flex items-center justify-center gap-1 cursor-pointer ${
+                      isFocused
+                        ? 'text-red-300 bg-red-950/60 border border-red-400/70 px-2'
+                        : 'text-slate-500 hover:text-red-400'
+                    }`}
                   >
+                    {isFocused && <span className="text-[9px] font-bold">REMOVE</span>}
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               );
             })}
+          </div>
+          <div className="mt-2 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 tracking-wider">
+            {focusIndex >= 7 && focusIndex <= 10 ? (
+              <span className="text-sky-300">
+                A / ENTER REMOVE SLOT · LEFT / B RETURN TO MENU
+              </span>
+            ) : (
+              <span>
+                PRESS UNUSED BUTTON (X / Y / LB / SPACE / RMB) TO HIGHLIGHT DEVICE
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -366,8 +438,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       <div className="text-center text-[10px] sm:text-[11px] font-mono tracking-[0.14em] text-slate-400 shrink-0 pt-1">
         {isTouch
           ? 'PORTRAIT TOUCH READY · VIRTUAL STICK + SWIPE LOOK · BLUETOOTH CONTROLLERS AUTO-DETECTED'
-          : 'MENU: D-PAD / ARROWS NAVIGATE · A / ENTER SELECT · B / ESC BACK · M IN-GAME FOR SCHEMATIC MAP'}
+          : 'MENU: D-PAD / ARROWS NAVIGATE · A / ENTER SELECT · B / ESC BACK'}
       </div>
     </div>
   );
 };
+

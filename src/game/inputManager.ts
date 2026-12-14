@@ -60,6 +60,7 @@ export class DynamicInputManager {
 
   private heldKeys = new Set<string>();
   private justPressedKeys = new Set<string>();
+  private padRejoinBlockUntilRelease = new Set<number>();
   private mouseLeftHeld = false;
   private mouseLeftJust = false;
   private mouseRightHeld = false;
@@ -88,12 +89,18 @@ export class DynamicInputManager {
       a: boolean;
       b: boolean;
       start: boolean;
-      l3: boolean;
       repeatTimer: number;
+      prevPingBtns: boolean[];
+      lastStickPingAt: number;
     }
   >();
+  private menuOrPaused = true;
+  private puzzleDeviceSlotIndex: number | null = null;
   private menuListeners = new Set<(ev: MenuNavEvent) => void>();
   private changeListeners = new Set<() => void>();
+  private pingListeners = new Set<(deviceId: string) => void>();
+  private activeMatchSlotIndices: number[] | null = null;
+  private manuallyRemovedPrimaryTypes = new Set<'keyboard_mouse' | 'touch'>();
   private settings: GameSettings = {
     ...DEFAULT_SETTINGS,
     keybinds: { ...DEFAULT_SETTINGS.keybinds },
@@ -130,6 +137,10 @@ export class DynamicInputManager {
     this.allowJoining = allow;
   }
 
+  public setActiveMatchSlotIndices(slotIndices: number[] | null): void {
+    this.activeMatchSlotIndices = slotIndices ? [...slotIndices] : null;
+  }
+
   public isPointerLocked(): boolean {
     return this.pointerLocked;
   }
@@ -140,7 +151,14 @@ export class DynamicInputManager {
 
   public requestPointerLock(): void {
     if (!this.canvasEl || this.activeInputMode === 'touch') return;
-    if (!this.slots.some((s) => s.deviceType === 'keyboard_mouse')) return;
+    const kbSlot = this.slots.find((s) => s.deviceType === 'keyboard_mouse');
+    if (!kbSlot) return;
+    if (
+      this.activeMatchSlotIndices &&
+      !this.activeMatchSlotIndices.includes(kbSlot.slotIndex)
+    ) {
+      return;
+    }
     try {
       this.canvasEl.requestPointerLock();
     } catch {
@@ -166,6 +184,15 @@ export class DynamicInputManager {
   public onChange(cb: () => void): () => void {
     this.changeListeners.add(cb);
     return () => this.changeListeners.delete(cb);
+  }
+
+  public onDevicePing(cb: (deviceId: string) => void): () => void {
+    this.pingListeners.add(cb);
+    return () => this.pingListeners.delete(cb);
+  }
+
+  private emitPing(deviceId: string): void {
+    this.pingListeners.forEach((cb) => cb(deviceId));
   }
 
   private emitChange(): void {
@@ -230,8 +257,21 @@ export class DynamicInputManager {
     }
   }
 
-  private registerPrimaryTouchOrKb(mode: 'touch' | 'keyboard_mouse'): InternalSlot | null {
+  private registerPrimaryTouchOrKb(
+    mode: 'touch' | 'keyboard_mouse',
+    bypassManualBlock = false
+  ): InternalSlot | null {
     const devName = mode === 'touch' ? 'Touchscreen' : 'Keyboard & Mouse';
+    const existingSame = this.slots.find((s) => s.deviceType === mode);
+    if (existingSame) {
+      return existingSame;
+    }
+
+    if (!this.allowJoining) return null;
+    if (!bypassManualBlock && this.manuallyRemovedPrimaryTypes.has(mode)) {
+      return null;
+    }
+
     const existingPrimary = this.slots.find(
       (s) => s.deviceType === 'keyboard_mouse' || s.deviceType === 'touch'
     );
@@ -245,6 +285,14 @@ export class DynamicInputManager {
       return existingPrimary;
     }
     return this.registerDevice(mode, mode, devName, null, null);
+  }
+
+  public rejoinPrimaryInput(mode: 'keyboard_mouse' | 'touch'): void {
+    this.manuallyRemovedPrimaryTypes.delete(mode);
+    const slot = this.registerPrimaryTouchOrKb(mode, true);
+    if (slot) {
+      this.emitPing(slot.deviceId);
+    }
   }
 
   public setTouchMoveVector(right: number, forward: number): void {
@@ -306,6 +354,11 @@ export class DynamicInputManager {
   public removeSlot(slotIndex: number): void {
     const target = this.slots.find((s) => s.slotIndex === slotIndex);
     if (!target) return;
+    if (target.deviceType === 'gamepad' && target.gamepadIndex !== null) {
+      this.padRejoinBlockUntilRelease.add(target.gamepadIndex);
+    } else if (target.deviceType === 'keyboard_mouse' || target.deviceType === 'touch') {
+      this.manuallyRemovedPrimaryTypes.add(target.deviceType);
+    }
     this.slots = this.slots.filter((s) => s.slotIndex !== slotIndex);
     this.slots.forEach((s, idx) => {
       s.slotIndex = idx;
@@ -316,6 +369,9 @@ export class DynamicInputManager {
 
   public resetAllSlots(): void {
     this.slots = [];
+    this.padRejoinBlockUntilRelease.clear();
+    this.manuallyRemovedPrimaryTypes.clear();
+    this.activeMatchSlotIndices = null;
     this.emitChange();
   }
 
@@ -364,14 +420,27 @@ export class DynamicInputManager {
     this.slots.push(slot);
     this.pushNotification(`P${slotIndex + 1} JOINED (${deviceName})`, 'join');
     this.emitChange();
+    this.emitPing(slot.deviceId);
     return slot;
   }
 
-  private onGlobalTouchStart = (): void => {
+  private onGlobalTouchStart = (e: TouchEvent): void => {
     if (this.disposed) return;
     this.lastTouchTimestamp = performance.now();
     this.activateInputMode('touch');
-    this.registerPrimaryTouchOrKb('touch');
+    const target = e.target as HTMLElement | null;
+    const isInteractive = Boolean(
+      target?.closest('button, a, input, textarea, select, label, [role="button"]')
+    );
+    if (!isInteractive || !this.manuallyRemovedPrimaryTypes.has('touch')) {
+      this.registerPrimaryTouchOrKb('touch');
+    }
+    if (this.menuOrPaused && !isInteractive) {
+      const touchSlot = this.slots.find((s) => s.deviceType === 'touch');
+      if (touchSlot) {
+        this.emitPing(touchSlot.deviceId);
+      }
+    }
   };
 
   private isTypingInField(): boolean {
@@ -383,10 +452,16 @@ export class DynamicInputManager {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     if (this.disposed) return;
-    if (this.isTypingInField()) return;
+    if (this.isTypingInField()) {
+      if (e.code === 'Escape' && document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      } else {
+        return;
+      }
+    }
     this.activateInputMode('keyboard_mouse');
 
-    const ignoreJoin = [
+    const isModifierOrTab = [
       'ShiftLeft',
       'ShiftRight',
       'ControlLeft',
@@ -397,8 +472,21 @@ export class DynamicInputManager {
       'MetaRight',
       'Tab',
     ].includes(e.code);
-    if (!ignoreJoin) {
-      this.registerPrimaryTouchOrKb('keyboard_mouse');
+    const isNavKey = [
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+      'Enter',
+      'Escape',
+      'Backspace',
+    ].includes(e.code);
+
+    if (!isModifierOrTab && !e.repeat) {
+      // When KB+M was explicitly removed from the roster, nav keys don't silently re-add it.
+      if (!this.manuallyRemovedPrimaryTypes.has('keyboard_mouse')) {
+        this.registerPrimaryTouchOrKb('keyboard_mouse');
+      }
     }
 
     if (e.code === 'Tab') {
@@ -407,14 +495,46 @@ export class DynamicInputManager {
 
     if (!this.heldKeys.has(e.code)) {
       this.justPressedKeys.add(e.code);
-      if (e.code === 'ArrowUp') this.emitMenu('up');
-      else if (e.code === 'ArrowDown') this.emitMenu('down');
-      else if (e.code === 'ArrowLeft') this.emitMenu('left');
-      else if (e.code === 'ArrowRight') this.emitMenu('right');
-      else if (e.code === 'Enter') this.emitMenu('confirm');
-      else if (e.code === 'Escape') this.emitMenu('pause');
-      else if (e.code === 'Backspace') this.emitMenu('back');
-      else if (e.code === 'KeyM' || e.code === 'Tab') this.emitMenu('minimap');
+      const kbSlot = this.slots.find((s) => s.deviceType === 'keyboard_mouse');
+      const kbOwnsPuzzle =
+        !this.menuOrPaused &&
+        this.puzzleDeviceSlotIndex !== null &&
+        kbSlot?.slotIndex === this.puzzleDeviceSlotIndex;
+
+      if (this.menuOrPaused) {
+        if (e.code === 'ArrowUp') { e.preventDefault(); this.emitMenu('up'); }
+        else if (e.code === 'ArrowDown') { e.preventDefault(); this.emitMenu('down'); }
+        else if (e.code === 'ArrowLeft') { e.preventDefault(); this.emitMenu('left'); }
+        else if (e.code === 'ArrowRight') { e.preventDefault(); this.emitMenu('right'); }
+        else if (e.code === 'Enter') { e.preventDefault(); this.emitMenu('confirm'); }
+        else if (e.code === 'Escape') { e.preventDefault(); this.emitMenu('pause'); }
+        else if (e.code === 'Backspace') { e.preventDefault(); this.emitMenu('back'); }
+        else if (!isModifierOrTab && !e.repeat && kbSlot) {
+          this.emitPing(kbSlot.deviceId);
+        }
+      } else if (kbOwnsPuzzle) {
+        if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+          e.preventDefault();
+          this.emitMenu('up');
+        } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+          e.preventDefault();
+          this.emitMenu('down');
+        } else if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+          e.preventDefault();
+          this.emitMenu('left');
+        } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+          e.preventDefault();
+          this.emitMenu('right');
+        } else if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          this.emitMenu('confirm');
+        } else if (e.code === 'Escape' || e.code === 'Backspace') {
+          e.preventDefault();
+          this.emitMenu('back');
+        }
+      } else if (e.code === 'Escape') {
+        this.emitMenu('pause');
+      }
     }
     this.heldKeys.add(e.code);
   };
@@ -439,7 +559,22 @@ export class DynamicInputManager {
     if (performance.now() - this.lastTouchTimestamp < 600) return;
 
     this.activateInputMode('keyboard_mouse');
-    this.registerPrimaryTouchOrKb('keyboard_mouse');
+    const target = e.target as HTMLElement | null;
+    const isInteractive = Boolean(
+      target?.closest('button, a, input, textarea, select, label, [role="button"]')
+    );
+
+    if (!this.manuallyRemovedPrimaryTypes.has('keyboard_mouse')) {
+      this.registerPrimaryTouchOrKb('keyboard_mouse');
+    }
+
+    if (this.menuOrPaused && (e.button !== 0 || !isInteractive)) {
+      const kbSlot = this.slots.find((s) => s.deviceType === 'keyboard_mouse');
+      if (kbSlot) {
+        this.emitPing(kbSlot.deviceId);
+      }
+    }
+
     if (e.button === 0) {
       if (!this.mouseLeftHeld) this.mouseLeftJust = true;
       this.mouseLeftHeld = true;
@@ -518,7 +653,18 @@ export class DynamicInputManager {
     }
   };
 
-  public pollGlobalDevices(dt: number, inMenuOrPaused: boolean): void {
+  public pollGlobalDevices(
+    dt: number,
+    inMenuOrPaused: boolean,
+    puzzleDeviceSlotIndex: number | null = null
+  ): void {
+    this.menuOrPaused = inMenuOrPaused;
+    this.puzzleDeviceSlotIndex = puzzleDeviceSlotIndex;
+    const puzzleSlot =
+      puzzleDeviceSlotIndex !== null
+        ? this.slots.find((s) => s.slotIndex === puzzleDeviceSlotIndex)
+        : undefined;
+
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
 
     for (const s of this.slots) {
@@ -543,7 +689,7 @@ export class DynamicInputManager {
       const devId = `gp:${pad.index}:${pad.id}`;
       const sig = `${pad.id}#${pad.index}`;
       const anyButtonPressed = pad.buttons.some((b) => b.pressed || b.value > 0.5);
-      const anyStickMoved = pad.axes.some((a) => Math.abs(a) > 0.45);
+      const anyStickMoved = pad.axes.some((a) => Number.isFinite(a) && Math.abs(a) > 0.45 && Math.abs(a) <= 1.05);
 
       if (anyButtonPressed || anyStickMoved) {
         // Hide mobile touch controls whenever a physical controller is actively used
@@ -552,10 +698,16 @@ export class DynamicInputManager {
         }
       }
 
-      if (anyButtonPressed) {
-        const already = this.slots.find((s) => s.gamepadIndex === pad.index && s.connected);
-        if (!already) {
+      if (!anyButtonPressed && this.padRejoinBlockUntilRelease.has(pad.index)) {
+        this.padRejoinBlockUntilRelease.delete(pad.index);
+      }
+
+      let slotForPad = this.slots.find((s) => s.gamepadIndex === pad.index && s.connected);
+
+      if (anyButtonPressed && !this.padRejoinBlockUntilRelease.has(pad.index)) {
+        if (!slotForPad && this.allowJoining) {
           this.registerDevice(devId, 'gamepad', this.formatPadName(pad), pad.index, sig);
+          slotForPad = this.slots.find((s) => s.gamepadIndex === pad.index && s.connected);
         }
       }
 
@@ -567,31 +719,54 @@ export class DynamicInputManager {
         a: false,
         b: false,
         start: false,
-        l3: false,
         repeatTimer: 0,
+        prevPingBtns: [],
+        lastStickPingAt: 0,
       };
 
       const dz = 0.55;
-      const axX = pad.axes[0] || 0;
-      const axY = pad.axes[1] || 0;
+      const rawAxX = pad.axes[0];
+      const rawAxY = pad.axes[1];
+      const axX = Number.isFinite(rawAxX) ? rawAxX : 0;
+      const axY = Number.isFinite(rawAxY) ? rawAxY : 0;
 
-      const curUp = Boolean(pad.buttons[12]?.pressed || axY < -dz);
-      const curDown = Boolean(pad.buttons[13]?.pressed || axY > dz);
-      const curLeft = Boolean(pad.buttons[14]?.pressed || axX < -dz);
-      const curRight = Boolean(pad.buttons[15]?.pressed || axX > dz);
+      // Support optional POV hat (axis 9) on non-standard controllers
+      const hat = pad.axes[9];
+      const hasHat = pad.mapping !== 'standard' && Number.isFinite(hat) && Math.abs(hat) <= 1.05;
+      const hatUp = hasHat && (hat < -0.75 || hat > 0.75);
+      const hatRight = hasHat && hat > -0.75 && hat < -0.15;
+      const hatDown = hasHat && hat > -0.15 && hat < 0.45;
+      const hatLeft = hasHat && hat > 0.45 && hat < 0.95;
+
+      const curUp = Boolean(pad.buttons[12]?.pressed || axY < -dz || hatUp);
+      const curDown = Boolean(pad.buttons[13]?.pressed || axY > dz || hatDown);
+      const curLeft = Boolean(pad.buttons[14]?.pressed || axX < -dz || hatLeft);
+      const curRight = Boolean(pad.buttons[15]?.pressed || axX > dz || hatRight);
       const curA = Boolean(pad.buttons[0]?.pressed);
       const curB = Boolean(pad.buttons[1]?.pressed);
       const curStart = Boolean(pad.buttons[9]?.pressed);
-      const curL3 = Boolean(pad.buttons[10]?.pressed);
 
-      if (curStart && !prev.start) {
+      const padOwnsPuzzle = Boolean(
+        puzzleSlot && puzzleSlot.deviceType === 'gamepad' && puzzleSlot.gamepadIndex === pad.index
+      );
+      const padIsActiveInMatch = Boolean(
+        slotForPad &&
+          (!this.activeMatchSlotIndices ||
+            this.activeMatchSlotIndices.includes(slotForPad.slotIndex))
+      );
+
+      // Only devices in the Dynamic Input Roster can control menus/selection/pause
+      // (When allowJoining is false, non-roster controllers are strictly ignored.)
+      const canPadUseMenu = Boolean(slotForPad) || this.allowJoining;
+      const allowPadMenuNav =
+        (inMenuOrPaused && canPadUseMenu) || padOwnsPuzzle;
+
+      const canPadPause = inMenuOrPaused ? canPadUseMenu : padIsActiveInMatch;
+      if (canPadPause && curStart && !prev.start) {
         this.emitMenu('pause');
       }
-      if (curL3 && !prev.l3 && !inMenuOrPaused) {
-        this.emitMenu('minimap');
-      }
 
-      if (inMenuOrPaused) {
+      if (allowPadMenuNav) {
         if (curUp || curDown || curLeft || curRight) {
           if (!prev.up && curUp) {
             this.emitMenu('up');
@@ -623,6 +798,24 @@ export class DynamicInputManager {
         if (curB && !prev.b) this.emitMenu('back');
       }
 
+      // Highlight roster device whenever an unused/idle button or right-stick moves in menus/selection
+      const curPingBtns = pad.buttons.map((b, idx) => {
+        if ([0, 1, 9, 12, 13, 14, 15].includes(idx)) return false;
+        return Boolean(b.pressed || b.value > 0.5);
+      });
+      if (inMenuOrPaused && slotForPad) {
+        const unusedBtnJustPressed = curPingBtns.some(
+          (pressed, idx) => pressed && !prev.prevPingBtns[idx]
+        );
+        const rsMag = Math.hypot(pad.axes[2] ?? 0, pad.axes[3] ?? 0);
+        const nowMs = performance.now();
+        const stickPing = Number.isFinite(rsMag) && rsMag > 0.55 && nowMs - prev.lastStickPingAt > 350;
+        if (unusedBtnJustPressed || stickPing) {
+          if (stickPing) prev.lastStickPingAt = nowMs;
+          this.emitPing(slotForPad.deviceId);
+        }
+      }
+
       prev.up = curUp;
       prev.down = curDown;
       prev.left = curLeft;
@@ -630,7 +823,7 @@ export class DynamicInputManager {
       prev.a = curA;
       prev.b = curB;
       prev.start = curStart;
-      prev.l3 = curL3;
+      prev.prevPingBtns = curPingBtns;
       this.prevMenuPadState.set(pad.index, prev);
     }
   }
@@ -656,6 +849,10 @@ export class DynamicInputManager {
       useItemJust: false,
       dropItemJust: false,
     };
+
+    if (this.activeMatchSlotIndices && !this.activeMatchSlotIndices.includes(slotIndex)) {
+      return empty;
+    }
 
     const slot = this.slots.find((s) => s.slotIndex === slotIndex);
     if (!slot || !slot.connected) return empty;
@@ -748,7 +945,7 @@ export class DynamicInputManager {
 
     const dz = this.settings.controllerDeadzone;
     const applyDz = (v: number) => {
-      if (Math.abs(v) < dz) return 0;
+      if (!Number.isFinite(v) || Math.abs(v) < dz) return 0;
       const sign = Math.sign(v);
       return (sign * (Math.abs(v) - dz)) / (1 - dz);
     };
@@ -758,11 +955,11 @@ export class DynamicInputManager {
       Boolean(pad.buttons[idx]?.pressed || (pad.buttons[idx]?.value ?? 0) > 0.45);
     const just = (idx: number) => isPressed(idx) && !prev[idx];
 
-    const moveRight = applyDz(pad.axes[0] || 0) || 0;
-    const moveForward = -applyDz(pad.axes[1] || 0) || 0;
+    const moveRight = applyDz(pad.axes[0] ?? 0) || 0;
+    const moveForward = -applyDz(pad.axes[1] ?? 0) || 0;
 
-    const rsX = applyDz(pad.axes[2] || 0);
-    const rsY = applyDz(pad.axes[3] || 0);
+    const rsX = applyDz(pad.axes[2] ?? 0);
+    const rsY = applyDz(pad.axes[3] ?? 0);
     const lookSpeed = 2.6 * this.settings.controllerSensitivity;
     const ySign = this.settings.invertY ? 1 : -1;
 

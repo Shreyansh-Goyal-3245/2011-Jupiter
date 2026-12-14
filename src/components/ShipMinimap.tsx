@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Crosshair, KeyRound, Map as MapIcon, Maximize2, X } from 'lucide-react';
+import { Map as MapIcon } from 'lucide-react';
 import {
   CELL_SIZE,
   GRID_COLS,
@@ -10,18 +10,20 @@ import {
 } from '../game/mapData';
 import { MinimapSnapshot, MissionHudState, MissionId } from '../game/types';
 
+export type MinimapLayoutVariant =
+  | 'desktop_single'
+  | 'desktop_two'
+  | 'desktop_split'
+  | 'touch_portrait'
+  | 'touch_landscape';
+
 interface ShipMinimapProps {
   radar: MinimapSnapshot;
   mission: MissionHudState;
   localPlayerId?: number;
   currentSectorName?: string;
-  mode: 'compact' | 'expanded' | 'quadrant';
-  isTouchCompact?: boolean;
-  isLandscapeCompact?: boolean;
-  isSplitCompact?: boolean;
-  scopedViewport?: boolean;
-  onToggleExpand?: () => void;
-  onClose?: () => void;
+  mode: 'compact' | 'quadrant';
+  layoutVariant?: MinimapLayoutVariant;
 }
 
 interface StaticCell {
@@ -66,12 +68,7 @@ export const ShipMinimap: React.FC<ShipMinimapProps> = ({
   localPlayerId,
   currentSectorName,
   mode,
-  isTouchCompact = false,
-  isLandscapeCompact = false,
-  isSplitCompact = false,
-  scopedViewport = false,
-  onToggleExpand,
-  onClose,
+  layoutVariant = 'desktop_single',
 }) => {
   const staticGeometry = useMemo(() => {
     const walls: { r: number; c: number; ch: string }[] = [];
@@ -113,6 +110,16 @@ export const ShipMinimap: React.FC<ShipMinimapProps> = ({
 
   const toGridX = (wx: number) => wx / CELL_SIZE + GRID_COLS / 2;
   const toGridZ = (wz: number) => wz / CELL_SIZE + GRID_ROWS / 2;
+
+  const showFullNames =
+    mode === 'quadrant' ||
+    layoutVariant === 'desktop_single' ||
+    layoutVariant === 'desktop_two';
+
+  const showPlayerLabels =
+    mode === 'quadrant' ||
+    layoutVariant === 'desktop_single' ||
+    layoutVariant === 'desktop_two';
 
   const mapSvg = (
     <svg
@@ -224,15 +231,14 @@ export const ShipMinimap: React.FC<ShipMinimapProps> = ({
         strokeWidth={0.14}
       />
 
-      {/* Sector Labels in ALL modes (compact uses crisp 3-4 letter sector codes) */}
+      {/* Sector Labels */}
       {MAP_ROOMS.map((rm) => {
         const isHighlight = rm.id === activeMissionRoomId;
-        const label =
-          mode === 'compact'
-            ? COMPACT_ROOM_CODES[rm.id] ?? rm.short.slice(0, 4)
-            : rm.id === 'escape' && !radar.escapePhase
-              ? 'EXIT BAY'
-              : rm.short;
+        const label = showFullNames
+          ? rm.id === 'escape' && !radar.escapePhase
+            ? 'EXIT BAY'
+            : rm.short
+          : COMPACT_ROOM_CODES[rm.id] ?? rm.short.slice(0, 4);
         return (
           <g key={rm.id} pointerEvents="none">
             <text
@@ -240,12 +246,12 @@ export const ShipMinimap: React.FC<ShipMinimapProps> = ({
               y={rm.labelZ + 0.35}
               textAnchor="middle"
               dominantBaseline="central"
-              fontSize={mode === 'compact' ? 1.48 : mode === 'expanded' ? 1.2 : 1.1}
+              fontSize={mode === 'quadrant' ? 1.15 : showFullNames ? 1.24 : 1.48}
               fontWeight="800"
               fontFamily="monospace"
               fill={isHighlight ? '#fde047' : '#ffffff'}
               stroke="#02040a"
-              strokeWidth={mode === 'compact' ? 0.38 : 0.3}
+              strokeWidth={mode === 'compact' ? 0.35 : 0.3}
               paintOrder="stroke"
             >
               {label}
@@ -265,7 +271,7 @@ export const ShipMinimap: React.FC<ShipMinimapProps> = ({
               <circle
                 cx={sx}
                 cy={sz}
-                r={0.72}
+                r={0.74}
                 fill="#10b981"
                 stroke="#ffffff"
                 strokeWidth={0.2}
@@ -279,14 +285,14 @@ export const ShipMinimap: React.FC<ShipMinimapProps> = ({
               <circle
                 cx={sx}
                 cy={sz}
-                r={1.55}
+                r={1.6}
                 fill="none"
                 stroke="#fde047"
-                strokeWidth={0.32}
+                strokeWidth={0.34}
               />
             )}
             <polygon
-              points={`${sx},${sz - 0.85} ${sx + 0.85},${sz} ${sx},${sz + 0.85} ${sx - 0.85},${sz}`}
+              points={`${sx},${sz - 0.9} ${sx + 0.9},${sz} ${sx},${sz + 0.9} ${sx - 0.9},${sz}`}
               fill={isCurrent ? '#fbbf24' : '#94a3b8'}
               stroke="#02040a"
               strokeWidth={0.2}
@@ -326,12 +332,12 @@ export const ShipMinimap: React.FC<ShipMinimapProps> = ({
             stroke={radar.exitDoorOpen ? '#34d399' : '#f87171'}
             strokeWidth={0.3}
           />
-          {mode !== 'compact' && (
+          {showFullNames && (
             <text
               x={toGridX(radar.exitPos.x)}
               y={toGridZ(radar.exitPos.z) + 2.25}
               textAnchor="middle"
-              fontSize={1.1}
+              fontSize={1.08}
               fontWeight="800"
               fontFamily="monospace"
               fill={radar.exitDoorOpen ? '#34d399' : '#fca5a5'}
@@ -351,15 +357,15 @@ export const ShipMinimap: React.FC<ShipMinimapProps> = ({
         const pz = toGridZ(pl.z);
         const deg = (-pl.yaw * 180) / Math.PI;
         const isSelf = localPlayerId === undefined || pl.id === localPlayerId;
-        const scale = mode === 'compact' ? (isSelf ? 1.4 : 1.05) : isSelf ? 1.25 : 1.0;
+        const scale = mode === 'compact' ? (isSelf ? 1.42 : 1.08) : isSelf ? 1.28 : 1.02;
 
         return (
           <g key={pl.id} transform={`translate(${px}, ${pz})`}>
             {pl.downed ? (
               <g>
-                <circle r={0.78} fill="#7f1d1d" stroke="#ef4444" strokeWidth={0.24} />
+                <circle r={0.82} fill="#7f1d1d" stroke="#ef4444" strokeWidth={0.24} />
                 <path
-                  d="M-0.42,-0.42 L0.42,0.42 M0.42,-0.42 L-0.42,0.42"
+                  d="M-0.44,-0.44 L0.44,0.44 M0.44,-0.44 L-0.44,0.44"
                   stroke="#fecaca"
                   strokeWidth={0.26}
                 />
@@ -368,30 +374,30 @@ export const ShipMinimap: React.FC<ShipMinimapProps> = ({
               <g transform={`rotate(${deg}) scale(${scale})`}>
                 {isSelf && !pl.escaped && (
                   <polygon
-                    points="0,0 -1.5,-3.1 1.5,-3.1"
+                    points="0,0 -1.55,-3.2 1.55,-3.2"
                     fill="#fef08a"
-                    fillOpacity={0.28}
+                    fillOpacity={0.3}
                   />
                 )}
                 <polygon
-                  points="0,-1.05 0.82,0.82 0,0.4 -0.82,0.82"
+                  points="0,-1.08 0.84,0.84 0,0.42 -0.84,0.84"
                   fill={pl.escaped ? '#34d399' : pl.color}
                   stroke="#ffffff"
                   strokeWidth={isSelf ? 0.26 : 0.16}
                 />
               </g>
             )}
-            {mode === 'expanded' && (
+            {showPlayerLabels && radar.playerPositions.length > 1 && (
               <text
                 x={0}
-                y={-1.45}
+                y={-1.48}
                 textAnchor="middle"
-                fontSize={1.0}
+                fontSize={1.05}
                 fontWeight="700"
                 fontFamily="monospace"
                 fill="#ffffff"
                 stroke="#03060b"
-                strokeWidth={0.26}
+                strokeWidth={0.28}
                 paintOrder="stroke"
               >
                 {pl.label}
@@ -404,204 +410,65 @@ export const ShipMinimap: React.FC<ShipMinimapProps> = ({
   );
 
   if (mode === 'compact') {
-    if (isTouchCompact) {
-      const boxClass = isSplitCompact
-        ? 'w-[74px] h-[74px] sm:w-[86px] sm:h-[86px]'
-        : isLandscapeCompact
-          ? 'w-[72px] h-[72px]'
-          : 'w-[88px] h-[88px] min-[400px]:w-[96px] min-[400px]:h-[96px]';
+    const sizeClass =
+      layoutVariant === 'desktop_single'
+        ? 'w-[clamp(144px,min(22vw,28vh),236px)] aspect-square'
+        : layoutVariant === 'desktop_two'
+          ? 'w-[clamp(124px,min(17vw,25vh),204px)] aspect-square'
+          : layoutVariant === 'desktop_split'
+            ? 'w-[clamp(86px,min(13.5vw,16.5vh),172px)] aspect-square'
+            : layoutVariant === 'touch_landscape'
+              ? 'w-[clamp(86px,min(17vw,24vh),150px)] aspect-square'
+              : 'w-[clamp(108px,32vw,164px)] aspect-square';
 
-      return (
-        <button
-          type="button"
-          onClick={onToggleExpand}
-          onTouchStart={(e) => {
-            e.stopPropagation();
-            onToggleExpand?.();
-          }}
-          className="pointer-events-auto group flex flex-col bg-[#040812]/94 border border-sky-400/75 hover:border-sky-300 active:scale-95 p-1 font-mono shadow-xl cursor-pointer"
-          aria-label="Open Full Ship Schematic"
-        >
-          <div className="flex items-center justify-between gap-1 w-full mb-0.5 px-0.5 leading-none">
-            <span className="text-[8px] font-bold tracking-wider text-sky-300 truncate max-w-[66px]">
-              {currentSectorName ?? 'DECK-04'}
-            </span>
-            <Maximize2 className="w-2.5 h-2.5 text-sky-300 shrink-0" />
-          </div>
-          <div className={`${boxClass} border border-slate-600/80 bg-[#02040a] overflow-hidden`}>
-            {mapSvg}
-          </div>
-        </button>
-      );
-    }
+    const showCompactHeaderTarget =
+      layoutVariant === 'desktop_single' || layoutVariant === 'desktop_two';
 
     return (
-      <button
-        type="button"
-        onClick={onToggleExpand}
-        className="pointer-events-auto group flex flex-col bg-[#040812]/92 border border-sky-400/65 hover:border-sky-300 p-1.5 font-mono shadow-xl cursor-pointer transition-colors"
-        title="Expand Ship Schematic (M / Tab)"
-        aria-label="Expand Ship Schematic"
+      <div
+        className="pointer-events-none select-none flex flex-col bg-[#040812]/92 border border-sky-400/70 p-1 sm:p-1.5 font-mono shadow-xl"
+        aria-label="Ship Tactical Minimap"
       >
-        <div className="flex items-center justify-between gap-2 w-full mb-1 px-0.5">
-          <span className="text-[9px] font-bold tracking-wider text-sky-300 truncate max-w-[104px]">
-            {currentSectorName ?? 'SCHEMATIC'}
+        <div className="flex items-center justify-between gap-1.5 w-full mb-0.5 px-0.5 leading-none">
+          <span className="text-[8px] sm:text-[9px] font-bold tracking-wider text-sky-300 truncate max-w-[96px] sm:max-w-[130px]">
+            {currentSectorName ?? 'DECK-04'}
           </span>
-          <span className="flex items-center gap-0.5 text-[8px] text-slate-300 group-hover:text-sky-200">
-            <Maximize2 className="w-2.5 h-2.5" />M
+          <span className="text-[7px] sm:text-[8px] font-bold text-amber-300 truncate shrink-0">
+            {showCompactHeaderTarget
+              ? radar.escapePhase
+                ? 'EXIT: SE BAY'
+                : `OBJ: ${mission.location.split(' ')[0]}`
+              : radar.escapePhase
+                ? 'ESC'
+                : `${mission.completedCount + 1}/${mission.totalMissions}`}
           </span>
         </div>
-        <div className="w-[132px] h-[132px] sm:w-[148px] sm:h-[148px] border border-slate-600/80 bg-[#02040a]">
+        <div className={`${sizeClass} border border-slate-600/80 bg-[#02040a] overflow-hidden`}>
           {mapSvg}
-        </div>
-      </button>
-    );
-  }
-
-  if (mode === 'quadrant') {
-    return (
-      <div className="w-full h-full bg-[#040812] border border-slate-700 flex flex-col items-center justify-center p-2.5 font-mono">
-        <div className="w-full max-w-[310px] flex items-center justify-between text-[10px] tracking-[0.14em] text-sky-300 mb-1.5">
-          <span className="flex items-center gap-1.5 font-bold">
-            <MapIcon className="w-3.5 h-3.5" />
-            USCSS JUPITER // DECK-04
-          </span>
-          <span className="text-amber-300 font-bold truncate max-w-[130px]">
-            {mission.location}
-          </span>
-        </div>
-        <div className="relative aspect-square h-[74%] max-w-[280px] bg-[#02040a] border border-slate-600">
-          {mapSvg}
-        </div>
-        <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-0.5 text-[9px] text-slate-300 tracking-wider">
-          <span className="text-amber-300">◆ OBJECTIVE</span>
-          <span className="text-emerald-400">● DONE</span>
-          <span className="text-sky-300">▲ CREW</span>
-          {radar.escapePhase && <span className="text-red-300">■ ESCAPE / KEY</span>}
         </div>
       </div>
     );
   }
 
-  // Expanded Tactical Schematic Modal / Viewport Overlay
   return (
-    <div
-      className={`pointer-events-auto ${
-        scopedViewport ? 'absolute inset-0 z-30 p-2' : 'fixed inset-0 z-30 p-2.5 sm:p-5 safe-pad'
-      } bg-black/86 flex items-center justify-center`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
-      }}
-      onTouchStart={(e) => e.stopPropagation()}
-    >
-      <div
-        className={`w-full ${
-          scopedViewport ? 'h-full p-2.5' : 'max-w-4xl p-3 sm:p-5 max-h-[92dvh]'
-        } bg-[#060a14] border border-sky-500/50 font-mono text-slate-100 shadow-2xl flex flex-col gap-3 overflow-y-auto`}
-      >
-        <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <MapIcon className="w-4 h-4 text-sky-400 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs sm:text-sm font-black tracking-[0.16em] text-slate-100 truncate">
-                USCSS JUPITER-2011 // MISSION SCHEMATIC
-              </div>
-              <div className="text-[10px] text-amber-300 truncate">
-                {mission.escapePhase
-                  ? `ESCAPE OBJECTIVE: ${mission.title} · AIRLOCK IN SE BAY`
-                  : `ACTIVE OBJECTIVE (${mission.completedCount + 1}/${mission.totalMissions}): ${mission.title} (${mission.location})`}
-              </div>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            onTouchStart={(e) => {
-              e.stopPropagation();
-              onClose?.();
-            }}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1 border border-slate-600 hover:border-sky-400 px-2.5 text-slate-200 hover:text-white cursor-pointer shrink-0"
-            aria-label="Close Minimap"
-          >
-            <X className="w-4 h-4" />
-            <span className="hidden sm:inline text-[10px] font-bold">M / ESC</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
-          {/* Interactive Map Canvas */}
-          <div className="md:col-span-8 bg-[#02040a] border border-slate-700 p-2 flex items-center justify-center">
-            <div className="w-full max-w-[520px] aspect-square">{mapSvg}</div>
-          </div>
-
-          {/* Sector Directory & Legend */}
-          <div className="md:col-span-4 flex flex-col gap-2.5 text-[11px]">
-            <div className="bg-[#0b1019] border border-slate-800 p-3 space-y-1.5">
-              <div className="text-[10px] font-bold tracking-[0.16em] text-sky-400 mb-1">
-                LEGEND
-              </div>
-              <div className="flex items-center gap-2 text-slate-200">
-                <Crosshair className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span>Active Mission Console</span>
-              </div>
-              <div className="flex items-center gap-2 text-slate-200">
-                <span className="w-3 h-3 bg-emerald-500 inline-block shrink-0" />
-                <span>Completed Mission / Open Door</span>
-              </div>
-              <div className="flex items-center gap-2 text-slate-200">
-                <span className="w-3 h-3 bg-amber-500 inline-block shrink-0" />
-                <span>Security Terminal &amp; Armory Door</span>
-              </div>
-              <div className="flex items-center gap-2 text-slate-200">
-                <span className="w-3 h-3 bg-[#1a42b8] border border-slate-300 inline-block shrink-0" />
-                <span>Ship Sector / Lighter Blue Corridor</span>
-              </div>
-              {radar.escapePhase && (
-                <>
-                  <div className="flex items-center gap-2 text-amber-300 font-bold">
-                    <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                    <span>Escape Key Location (Drop / Drawer)</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-red-300 font-bold">
-                    <span className="w-3 h-3 bg-red-500 inline-block shrink-0" />
-                    <span>Emergency Airlock &amp; Extraction Pad</span>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="bg-[#0b1019] border border-slate-800 p-3 space-y-1">
-              <div className="text-[10px] font-bold tracking-[0.16em] text-slate-400 mb-1">
-                11 DECK SECTORS
-              </div>
-              {MAP_ROOMS.map((rm) => {
-                const isObj = rm.id === activeMissionRoomId;
-                return (
-                  <div
-                    key={rm.id}
-                    className={`flex items-center justify-between px-2 py-1 border text-[10px] ${
-                      isObj
-                        ? 'border-amber-400/80 bg-amber-950/35 text-amber-200 font-bold'
-                        : 'border-slate-800/80 bg-[#080c13] text-slate-300'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5 truncate">
-                      <span
-                        className="w-2 h-2 shrink-0"
-                        style={{ backgroundColor: rm.color }}
-                      />
-                      <span className="truncate">
-                        {rm.code} {rm.id === 'escape' && !radar.escapePhase ? 'ESCAPE STAGING' : rm.name}
-                      </span>
-                    </span>
-                    {isObj && <span className="text-[9px] text-amber-300 shrink-0">TARGET</span>}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+    <div className="w-full h-full bg-[#040812] border border-slate-700 flex flex-col items-center justify-center p-2 sm:p-3 font-mono overflow-hidden">
+      <div className="w-full max-w-[380px] flex items-center justify-between text-[10px] tracking-[0.14em] text-sky-300 mb-1 shrink-0">
+        <span className="flex items-center gap-1.5 font-bold truncate">
+          <MapIcon className="w-3.5 h-3.5 shrink-0" />
+          USCSS JUPITER // DECK-04
+        </span>
+        <span className="text-amber-300 font-bold truncate max-w-[140px]">
+          {mission.location}
+        </span>
+      </div>
+      <div className="relative aspect-square h-[min(78%,calc(100%-3rem))] max-w-full bg-[#02040a] border border-slate-600">
+        {mapSvg}
+      </div>
+      <div className="mt-1 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 text-[9px] text-slate-300 tracking-wider shrink-0">
+        <span className="text-amber-300">◆ OBJECTIVE</span>
+        <span className="text-emerald-400">● DONE</span>
+        <span className="text-sky-300">▲ CREW</span>
+        {radar.escapePhase && <span className="text-red-300">■ ESCAPE / KEY</span>}
       </div>
     </div>
   );

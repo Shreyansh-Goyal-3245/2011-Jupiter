@@ -50,6 +50,7 @@ import {
   INVENTORY_SLOT_COUNT,
   InputDeviceType,
   InventorySlotItem,
+  JoinedDeviceSlot,
   KEY_MAX_HP,
   LanGameAction,
   LanPlayerInfo,
@@ -222,17 +223,24 @@ export class JupiterGameEngine {
   private currentMissionIdx = 0; // 0, 1, 2 -> 3 means all complete
   private escapePhase = false;
   private escapeKeyClaimedWorld = false;
+  private escapeKeyDrawerId: string | null = null;
   private missionBannerText: string | null = null;
   private missionBannerTimer = 0;
-  private wireMatched = [false, false, false, false];
-  private wireRightOrder = [2, 0, 3, 1];
-  private commsBands = [18, 82, 34];
-  private commsTargets = [72, 26, 68];
-  private exitValves = [false, false, false, false];
+  private wireMatched = [false, false, false, false, false];
+  private wireRightOrder = [2, 4, 0, 3, 1];
+  private wireStrippedMask = [1, 2, 4];
+  private commsBands = [16, 84, 32, 68];
+  private commsTargets = [72, 26, 64, 42];
+  private commsLocked = [false, false, false, false];
+  private exitValves = [false, false, false, false, false, false];
+  private exitValvePressures = [240, 600, 120, 480, 720, 360];
+  private puzzleAlert: string | null = null;
+  private puzzleAlertSeq = 0;
   private activePuzzlePlayerId: number | null = null;
   private escapeOrder: number[] = [];
 
   private players: PlayerEntity[] = [];
+  private activeSlotIndices: number[] | null = null;
   private keys: KeyEnemyEntity[] = [];
   private nextKeyId = 1;
   private particlePool: PooledParticleBurst[] = [];
@@ -489,6 +497,18 @@ export class JupiterGameEngine {
     return this.inputManager.onMenuNav(cb);
   }
 
+  public onDevicePing(cb: (deviceId: string) => void): () => void {
+    return this.inputManager.onDevicePing(cb);
+  }
+
+  public setAllowJoining(allow: boolean): void {
+    this.inputManager.setAllowJoining(allow);
+  }
+
+  public rejoinPrimaryInput(mode: 'keyboard_mouse' | 'touch'): void {
+    this.inputManager.rejoinPrimaryInput(mode);
+  }
+
   public removePlayerSlot(slotIndex: number): void {
     this.inputManager.removeSlot(slotIndex);
     this.emitHud();
@@ -499,31 +519,46 @@ export class JupiterGameEngine {
     this.emitHud();
   }
 
-  private handleInputDeviceChange(): void {
-    if (this.phase === 'playing' && this.lanMode === 'none') {
-      const slotCount = this.inputManager.getSlotCount();
-      if (slotCount > this.players.length && this.players.length < 4) {
-        while (this.players.length < Math.min(4, slotCount)) {
-          const newIdx = this.players.length;
-          this.spawnSinglePlayer(newIdx, true, false, `P${newIdx + 1}`);
-        }
-        this.playerCount = this.players.length as PlayerCount;
-        const nextReq = REQUIRED_KEYS_BY_PLAYERS[this.playerCount];
-        if (nextReq > this.keysRequired) {
-          this.keysRequired = nextReq;
-          this.topUpActiveKeys();
-        }
+  private getSlotForPlayer(playerId: number): JoinedDeviceSlot | undefined {
+    const joinedSlots = this.inputManager.getJoinedSlots();
+    if (this.lanMode !== 'none') {
+      if (this.activeSlotIndices && this.activeSlotIndices.length > 0) {
+        const mapped = this.activeSlotIndices[0];
+        return joinedSlots.find((s) => s.slotIndex === mapped) ?? joinedSlots[0];
       }
+      return joinedSlots[0];
     }
+    if (this.activeSlotIndices) {
+      const mappedIdx = this.activeSlotIndices[playerId];
+      if (mappedIdx === undefined) return undefined;
+      return joinedSlots.find((s) => s.slotIndex === mappedIdx);
+    }
+    return joinedSlots[playerId];
+  }
+
+  private handleInputDeviceChange(): void {
     this.emitHud();
+  }
+
+  private getPuzzleDeviceSlotIndex(): number | null {
+    if (this.phase !== 'playing' || this.activePuzzlePlayerId === null) return null;
+    const lookupId = this.lanMode !== 'none' ? 0 : this.activePuzzlePlayerId;
+    return this.getSlotForPlayer(lookupId)?.slotIndex ?? null;
+  }
+
+  private isKbMouseDoingPuzzle(): boolean {
+    const slotIdx = this.getPuzzleDeviceSlotIndex();
+    if (slotIdx === null) return false;
+    const slot = this.inputManager.getJoinedSlots().find((s) => s.slotIndex === slotIdx);
+    return slot?.deviceType === 'keyboard_mouse';
   }
 
   private handleCanvasClick = (): void => {
     soundEngine.unlock();
-    if (this.phase === 'playing' && this.activePuzzlePlayerId === null) {
-      const hasKbPlayer = this.inputManager
-        .getJoinedSlots()
-        .some((s) => s.deviceType === 'keyboard_mouse');
+    if (this.phase === 'playing' && !this.isKbMouseDoingPuzzle()) {
+      const hasKbPlayer = this.players.some(
+        (p) => !p.isRemote && this.getSlotForPlayer(p.id)?.deviceType === 'keyboard_mouse'
+      );
       if (hasKbPlayer && !this.inputManager.isPointerLocked()) {
         this.inputManager.requestPointerLock();
       }
@@ -542,7 +577,7 @@ export class JupiterGameEngine {
   };
 
   public requestPointerLock(): void {
-    if (this.activePuzzlePlayerId !== null) return;
+    if (this.isKbMouseDoingPuzzle()) return;
     this.inputManager.requestPointerLock();
   }
 
@@ -572,17 +607,48 @@ export class JupiterGameEngine {
     this.emitHud();
   }
 
-  public startNewGame(requestedPlayerCount: PlayerCount): void {
+  public startNewGame(
+    requestedPlayerCount: PlayerCount,
+    selectedDeviceIds?: string[]
+  ): { ok: boolean; error?: string } {
+    const joinedSlots = this.inputManager.getJoinedSlots();
+    const count = requestedPlayerCount;
+
+    let chosenSlots: JoinedDeviceSlot[] = [];
+    if (selectedDeviceIds && selectedDeviceIds.length > 0) {
+      for (const devId of selectedDeviceIds) {
+        const match = joinedSlots.find((s) => s.deviceId === devId);
+        if (match && !chosenSlots.some((c) => c.slotIndex === match.slotIndex)) {
+          chosenSlots.push(match);
+        }
+      }
+    } else if (this.activeSlotIndices && this.activeSlotIndices.length === count) {
+      for (const slotIdx of this.activeSlotIndices) {
+        const match = joinedSlots.find((s) => s.slotIndex === slotIdx);
+        if (match) chosenSlots.push(match);
+      }
+    } else {
+      chosenSlots = joinedSlots.slice(0, count);
+    }
+
+    if (chosenSlots.length < count) {
+      return {
+        ok: false,
+        error: `Need ${count} input device${count > 1 ? 's' : ''} in Dynamic Input Roster for ${count}P (${joinedSlots.length}/${count} ready).`,
+      };
+    }
+    chosenSlots = chosenSlots.slice(0, count);
+
     soundEngine.unlock();
     soundEngine.silenceAllKeyVoices();
     this.lanMode = 'none';
     this.lanRoomId = null;
     this.lanLocalSlotIndex = 0;
     this.lanHostUsername = null;
-    this.inputManager.ensureAtLeastOnePrimaryPlayer();
 
-    const joinedCount = Math.min(4, Math.max(1, this.inputManager.getSlotCount()));
-    const count = Math.min(4, Math.max(requestedPlayerCount, joinedCount)) as PlayerCount;
+    this.activeSlotIndices = chosenSlots.map((s) => s.slotIndex);
+    this.inputManager.setAllowJoining(false);
+    this.inputManager.setActiveMatchSlotIndices(this.activeSlotIndices);
 
     this.currentSaveId = `offline_${count}p_${Date.now().toString(36)}`;
     this.currentSaveName = count === 1 ? '1P Solo Run' : `${count}P Split-Screen Run`;
@@ -598,11 +664,13 @@ export class JupiterGameEngine {
     this.phase = 'playing';
     this.saveOfflineProgressNow();
     this.emitHud();
+    return { ok: true };
   }
 
   public continueOfflineSavedGame(
     save: OfflineSaveRecord,
-    requestedPlayerCount?: PlayerCount
+    requestedPlayerCount?: PlayerCount,
+    selectedDeviceIds?: string[]
   ): { ok: boolean; error?: string } {
     if (!save || !Array.isArray(save.players) || save.players.length === 0) {
       return { ok: false, error: 'Saved run data is missing crew state.' };
@@ -619,13 +687,37 @@ export class JupiterGameEngine {
       };
     }
 
+    const joinedSlots = this.inputManager.getJoinedSlots();
+    let chosenSlots: JoinedDeviceSlot[] = [];
+    if (selectedDeviceIds && selectedDeviceIds.length > 0) {
+      for (const devId of selectedDeviceIds) {
+        const match = joinedSlots.find((s) => s.deviceId === devId);
+        if (match && !chosenSlots.some((c) => c.slotIndex === match.slotIndex)) {
+          chosenSlots.push(match);
+        }
+      }
+    } else {
+      chosenSlots = joinedSlots.slice(0, targetCount);
+    }
+
+    if (chosenSlots.length < targetCount) {
+      return {
+        ok: false,
+        error: `Need ${targetCount} input device${targetCount > 1 ? 's' : ''} in Dynamic Input Roster for ${targetCount}P (${joinedSlots.length}/${targetCount} ready).`,
+      };
+    }
+    chosenSlots = chosenSlots.slice(0, targetCount);
+
     soundEngine.unlock();
     soundEngine.silenceAllKeyVoices();
     this.lanMode = 'none';
     this.lanRoomId = null;
     this.lanLocalSlotIndex = 0;
     this.lanHostUsername = null;
-    this.inputManager.ensureAtLeastOnePrimaryPlayer();
+
+    this.activeSlotIndices = chosenSlots.map((s) => s.slotIndex);
+    this.inputManager.setAllowJoining(false);
+    this.inputManager.setActiveMatchSlotIndices(this.activeSlotIndices);
 
     this.currentSaveId = save.saveId;
     this.currentSaveName = save.saveName || `${save.playerCount}P Sector Run`;
@@ -648,12 +740,18 @@ export class JupiterGameEngine {
     this.currentMissionIdx = save.currentMissionIdx;
     this.escapePhase = save.escapePhase;
     this.escapeKeyClaimedWorld = save.escapeKeyClaimedWorld;
+    this.escapeKeyDrawerId = save.escapeKeyDrawerId ?? null;
     this.escapeOrder = [...(save.escapeOrder ?? [])];
-    this.wireMatched = [...save.wireMatched];
-    this.wireRightOrder = [...save.wireRightOrder];
-    this.commsBands = [...save.commsBands];
-    this.commsTargets = [...save.commsTargets];
-    this.exitValves = [...save.exitValves];
+    this.normalizeLoadedPuzzleArrays(
+      save.wireMatched,
+      save.wireRightOrder,
+      save.wireStrippedMask,
+      save.commsBands,
+      save.commsTargets,
+      save.commsLocked,
+      save.exitValves,
+      save.exitValvePressures
+    );
 
     this.world.setSecurityUnlocked(this.securityUnlocked);
     this.world.setExitUnlocked(this.exitUnlocked);
@@ -664,7 +762,7 @@ export class JupiterGameEngine {
     );
     this.world.setMissionProgressVisual(
       'comms',
-      this.commsBands.filter((b, i) => Math.abs(b - this.commsTargets[i]) <= 6).length,
+      this.commsLocked.filter(Boolean).length,
       this.currentMissionIdx > 1
     );
     this.world.setMissionProgressVisual(
@@ -677,6 +775,9 @@ export class JupiterGameEngine {
       collectedSupplyIds: save.collectedSupplyIds,
       droppedSupplies: save.droppedSupplies,
     });
+    if (this.escapePhase && !this.escapeKeyClaimedWorld && !this.escapeKeyDrawerId) {
+      this.assignEscapeKeyDrawer();
+    }
 
     this.createPlayers(targetCount, null, 0);
     for (let i = 0; i < targetCount; i++) {
@@ -853,12 +954,16 @@ export class JupiterGameEngine {
       currentMissionIdx: this.currentMissionIdx,
       escapePhase: this.escapePhase,
       escapeKeyClaimedWorld: this.escapeKeyClaimedWorld,
+      escapeKeyDrawerId: this.escapeKeyDrawerId,
       escapeOrder: [...this.escapeOrder],
       wireMatched: [...this.wireMatched],
       wireRightOrder: [...this.wireRightOrder],
+      wireStrippedMask: [...this.wireStrippedMask],
       commsBands: [...this.commsBands],
       commsTargets: [...this.commsTargets],
+      commsLocked: [...this.commsLocked],
       exitValves: [...this.exitValves],
+      exitValvePressures: [...this.exitValvePressures],
       openedDrawers: this.world.drawers
         .filter((d) => d.opened)
         .map((d) => ({ id: d.id, loot: d.loot, lootTaken: d.lootTaken })),
@@ -912,7 +1017,10 @@ export class JupiterGameEngine {
   ): void {
     soundEngine.unlock();
     soundEngine.silenceAllKeyVoices();
-    this.inputManager.ensureAtLeastOnePrimaryPlayer();
+    const joinedSlots = this.inputManager.getJoinedSlots();
+    this.activeSlotIndices = joinedSlots.length > 0 ? [joinedSlots[0].slotIndex] : [];
+    this.inputManager.setAllowJoining(false);
+    this.inputManager.setActiveMatchSlotIndices(this.activeSlotIndices);
 
     const count = Math.max(1, Math.min(4, roster.length)) as PlayerCount;
     this.lanMode = role;
@@ -951,26 +1059,99 @@ export class JupiterGameEngine {
     this.currentMissionIdx = 0;
     this.escapePhase = false;
     this.escapeKeyClaimedWorld = false;
+    this.escapeKeyDrawerId = null;
     this.missionBannerText = null;
     this.missionBannerTimer = 0;
     this.activePuzzlePlayerId = null;
+    this.puzzleAlert = null;
+    this.puzzleAlertSeq = 0;
     this.escapeOrder = [];
 
-    this.wireMatched = [false, false, false, false];
-    this.wireRightOrder = [0, 1, 2, 3].sort(() => Math.random() - 0.5);
+    this.wireMatched = [false, false, false, false, false];
+    this.wireRightOrder = [0, 1, 2, 3, 4].sort(() => Math.random() - 0.5);
     if (this.wireRightOrder.every((v, i) => v === i)) {
-      this.wireRightOrder = [2, 0, 3, 1];
+      this.wireRightOrder = [2, 4, 0, 3, 1];
     }
-    this.commsBands = [18, 82, 34];
+    const maskIndices = [0, 1, 2, 3, 4].sort(() => Math.random() - 0.5);
+    this.wireStrippedMask = maskIndices.slice(0, 3);
+
+    this.commsBands = [16, 84, 30, 74];
     this.commsTargets = [
-      22 + Math.floor(Math.random() * 58),
-      22 + Math.floor(Math.random() * 58),
-      22 + Math.floor(Math.random() * 58),
+      18 + Math.floor(Math.random() * 64),
+      18 + Math.floor(Math.random() * 64),
+      18 + Math.floor(Math.random() * 64),
+      18 + Math.floor(Math.random() * 64),
     ];
-    this.exitValves = [false, false, false, false];
+    this.commsLocked = [false, false, false, false];
+
+    this.exitValves = [false, false, false, false, false, false];
+    const basePsi = [120, 240, 360, 480, 600, 720].sort(() => Math.random() - 0.5);
+    if (basePsi.every((v, i) => v === (i + 1) * 120)) {
+      this.exitValvePressures = [360, 120, 600, 240, 720, 480];
+    } else {
+      this.exitValvePressures = basePsi;
+    }
 
     this.clearDynamicEntities();
     this.resetWorldObjects();
+  }
+
+  private normalizeLoadedPuzzleArrays(
+    wireMatched?: boolean[],
+    wireRightOrder?: number[],
+    wireStrippedMask?: number[],
+    commsBands?: number[],
+    commsTargets?: number[],
+    commsLocked?: boolean[],
+    exitValves?: boolean[],
+    exitValvePressures?: number[]
+  ): void {
+    if (Array.isArray(wireMatched) && wireMatched.length === 5) {
+      this.wireMatched = [...wireMatched];
+    } else {
+      const legacy = wireMatched ?? [];
+      this.wireMatched = [0, 1, 2, 3, 4].map((i) => Boolean(legacy[i]));
+    }
+    if (Array.isArray(wireRightOrder) && wireRightOrder.length === 5) {
+      this.wireRightOrder = [...wireRightOrder];
+    } else {
+      this.wireRightOrder = [2, 4, 0, 3, 1];
+    }
+    if (Array.isArray(wireStrippedMask) && wireStrippedMask.length > 0) {
+      this.wireStrippedMask = [...wireStrippedMask];
+    } else {
+      this.wireStrippedMask = [1, 2, 4];
+    }
+
+    if (Array.isArray(commsBands) && commsBands.length === 4) {
+      this.commsBands = [...commsBands];
+    } else {
+      const legacy = commsBands ?? [16, 84, 30];
+      this.commsBands = [legacy[0] ?? 16, legacy[1] ?? 84, legacy[2] ?? 30, 74];
+    }
+    if (Array.isArray(commsTargets) && commsTargets.length === 4) {
+      this.commsTargets = [...commsTargets];
+    } else {
+      const legacy = commsTargets ?? [72, 26, 64];
+      this.commsTargets = [legacy[0] ?? 72, legacy[1] ?? 26, legacy[2] ?? 64, 42];
+    }
+    if (Array.isArray(commsLocked) && commsLocked.length === 4) {
+      this.commsLocked = [...commsLocked];
+    } else {
+      this.commsLocked = this.commsBands.map((b, i) => Math.abs(b - this.commsTargets[i]) <= 3);
+    }
+
+    if (Array.isArray(exitValves) && exitValves.length === 6) {
+      this.exitValves = [...exitValves];
+    } else {
+      const legacy = exitValves ?? [];
+      this.exitValves = [0, 1, 2, 3, 4, 5].map((i) => Boolean(legacy[i]));
+    }
+    if (Array.isArray(exitValvePressures) && exitValvePressures.length === 6) {
+      this.exitValvePressures = [...exitValvePressures];
+    } else {
+      this.exitValvePressures = [360, 120, 600, 240, 720, 480];
+    }
   }
 
   public returnToMenu(): void {
@@ -982,10 +1163,14 @@ export class JupiterGameEngine {
     this.lanRoomId = null;
     this.lanHostUsername = null;
     this.currentSaveId = null;
+    this.activeSlotIndices = null;
+    this.inputManager.setActiveMatchSlotIndices(null);
+    this.inputManager.setAllowJoining(true);
     this.dormantOfflineSlots = [];
     this.dormantOnlineSlots = [];
     this.activePuzzlePlayerId = null;
     this.escapePhase = false;
+    this.escapeKeyDrawerId = null;
     this.clearDynamicEntities();
     this.resetWorldObjects();
     this.applyGraphicsSettings();
@@ -1002,12 +1187,13 @@ export class JupiterGameEngine {
 
   public closeMissionPuzzle(): void {
     this.activePuzzlePlayerId = null;
+    this.puzzleAlert = null;
     this.emitHud();
   }
 
   public connectWirePuzzle(leftIdx: number, rightIdx: number): void {
     if (this.currentMissionIdx !== 0 || this.activePuzzlePlayerId === null) return;
-    if (leftIdx < 0 || leftIdx > 3 || rightIdx < 0 || rightIdx > 3) return;
+    if (leftIdx < 0 || leftIdx > 4 || rightIdx < 0 || rightIdx > 4) return;
     if (this.lanMode === 'client') {
       this.lanCallbacks.onClientAction?.({
         type: 'puzzle_wire',
@@ -1022,25 +1208,42 @@ export class JupiterGameEngine {
 
   private executeWirePuzzle(leftIdx: number, rightIdx: number): void {
     if (this.currentMissionIdx !== 0) return;
-    if (leftIdx < 0 || leftIdx > 3 || rightIdx < 0 || rightIdx > 3) return;
+    if (leftIdx < 0 || leftIdx > 4 || rightIdx < 0 || rightIdx > 4) return;
     if (this.wireRightOrder[rightIdx] === leftIdx && !this.wireMatched[leftIdx]) {
       this.wireMatched[leftIdx] = true;
+      this.puzzleAlert = null;
       soundEngine.playMissionProgress();
       const doneCount = this.wireMatched.filter(Boolean).length;
-      this.world.setMissionProgressVisual('electrical', doneCount, doneCount >= 4);
-      if (doneCount >= 4) {
+      this.world.setMissionProgressVisual('electrical', doneCount, doneCount >= 5);
+      if (doneCount >= 5) {
         this.completeCurrentMission('electrical');
       } else {
         this.emitHud();
       }
     } else {
       soundEngine.playDryFire();
+      let tripped = false;
+      for (let i = 4; i >= 0; i--) {
+        if (this.wireMatched[i]) {
+          this.wireMatched[i] = false;
+          tripped = true;
+          break;
+        }
+      }
+      this.puzzleAlert = tripped
+        ? 'SHORT CIRCUIT! CONDUIT TRIPPED — CHECK VOLTAGE!'
+        : 'SHORT CIRCUIT! VOLTAGE MISMATCH!';
+      this.puzzleAlertSeq += 1;
+      const doneCount = this.wireMatched.filter(Boolean).length;
+      this.world.setMissionProgressVisual('electrical', doneCount, false);
+      this.emitHud();
     }
   }
 
   public setCommsBandPuzzle(bandIdx: number, val: number): void {
     if (this.currentMissionIdx !== 1 || this.activePuzzlePlayerId === null) return;
-    if (bandIdx < 0 || bandIdx > 2) return;
+    if (bandIdx < 0 || bandIdx > 3) return;
+    if (this.commsLocked[bandIdx]) return;
     if (this.lanMode === 'client') {
       this.lanCallbacks.onClientAction?.({
         type: 'puzzle_comms',
@@ -1057,27 +1260,68 @@ export class JupiterGameEngine {
 
   private executeCommsBandPuzzle(bandIdx: number, val: number): void {
     if (this.currentMissionIdx !== 1) return;
-    if (bandIdx < 0 || bandIdx > 2) return;
-    const prevAligned = Math.abs(this.commsBands[bandIdx] - this.commsTargets[bandIdx]) <= 6;
-    this.commsBands[bandIdx] = Math.max(0, Math.min(100, Math.round(val)));
-    const nowAligned = Math.abs(this.commsBands[bandIdx] - this.commsTargets[bandIdx]) <= 6;
-    if (!prevAligned && nowAligned) {
-      soundEngine.playMissionProgress();
+    if (bandIdx < 0 || bandIdx > 3 || this.commsLocked[bandIdx]) return;
+    const prevVal = this.commsBands[bandIdx];
+    const nextVal = Math.max(0, Math.min(100, Math.round(val)));
+    const delta = nextVal - prevVal;
+    this.commsBands[bandIdx] = nextVal;
+
+    // Harmonic bleed subtly shifts next unlocked transceiver band unless locked
+    if (Math.abs(delta) >= 2) {
+      for (let step = 1; step <= 3; step++) {
+        const neighbor = (bandIdx + step) % 4;
+        if (!this.commsLocked[neighbor]) {
+          const bleed = delta > 0 ? -1 : 1;
+          this.commsBands[neighbor] = Math.max(0, Math.min(100, this.commsBands[neighbor] + bleed));
+          break;
+        }
+      }
     }
-    const alignedCount = this.commsBands.filter(
-      (b, idx) => Math.abs(b - this.commsTargets[idx]) <= 6
-    ).length;
-    this.world.setMissionProgressVisual('comms', alignedCount, alignedCount >= 3);
-    if (alignedCount >= 3) {
-      this.completeCurrentMission('comms');
+
+    this.puzzleAlert = null;
+    this.emitHud();
+  }
+
+  public lockCommsBandPuzzle(bandIdx: number): void {
+    if (this.currentMissionIdx !== 1 || this.activePuzzlePlayerId === null) return;
+    if (bandIdx < 0 || bandIdx > 3) return;
+    if (this.lanMode === 'client') {
+      this.lanCallbacks.onClientAction?.({
+        type: 'puzzle_comms_lock',
+        slotIndex: this.lanLocalSlotIndex,
+        bandIdx,
+      });
+      return;
+    }
+    this.executeCommsLockPuzzle(bandIdx);
+  }
+
+  private executeCommsLockPuzzle(bandIdx: number): void {
+    if (this.currentMissionIdx !== 1) return;
+    if (bandIdx < 0 || bandIdx > 3 || this.commsLocked[bandIdx]) return;
+    const aligned = Math.abs(this.commsBands[bandIdx] - this.commsTargets[bandIdx]) <= 3;
+    if (aligned) {
+      this.commsLocked[bandIdx] = true;
+      this.puzzleAlert = null;
+      soundEngine.playMissionProgress();
+      const lockedCount = this.commsLocked.filter(Boolean).length;
+      this.world.setMissionProgressVisual('comms', lockedCount, lockedCount >= 4);
+      if (lockedCount >= 4) {
+        this.completeCurrentMission('comms');
+      } else {
+        this.emitHud();
+      }
     } else {
+      soundEngine.playDryFire();
+      this.puzzleAlert = `BAND 0${bandIdx + 1} OUT OF ±3 MHz SYNC WINDOW!`;
+      this.puzzleAlertSeq += 1;
       this.emitHud();
     }
   }
 
   public toggleExitValvePuzzle(valveIdx: number): void {
     if (this.currentMissionIdx !== 2 || this.activePuzzlePlayerId === null) return;
-    if (valveIdx < 0 || valveIdx > 3) return;
+    if (valveIdx < 0 || valveIdx > 5) return;
     if (this.lanMode === 'client') {
       this.lanCallbacks.onClientAction?.({
         type: 'puzzle_valve',
@@ -1091,23 +1335,40 @@ export class JupiterGameEngine {
 
   private executeExitValvePuzzle(valveIdx: number): void {
     if (this.currentMissionIdx !== 2) return;
-    if (valveIdx < 0 || valveIdx > 3) return;
-    if (!this.exitValves[valveIdx]) {
+    if (valveIdx < 0 || valveIdx > 5 || this.exitValves[valveIdx]) return;
+
+    let minUnengagedPsi = Infinity;
+    for (let i = 0; i < 6; i++) {
+      if (!this.exitValves[i] && this.exitValvePressures[i] < minUnengagedPsi) {
+        minUnengagedPsi = this.exitValvePressures[i];
+      }
+    }
+
+    if (this.exitValvePressures[valveIdx] === minUnengagedPsi) {
       this.exitValves[valveIdx] = true;
+      this.puzzleAlert = null;
       soundEngine.playMissionProgress();
       const doneCount = this.exitValves.filter(Boolean).length;
-      this.world.setMissionProgressVisual('exit_repair', doneCount, doneCount >= 4);
-      if (doneCount >= 4) {
+      this.world.setMissionProgressVisual('exit_repair', doneCount, doneCount >= 6);
+      if (doneCount >= 6) {
         this.completeCurrentMission('exit_repair');
       } else {
         this.emitHud();
       }
+    } else {
+      soundEngine.playDryFire();
+      this.exitValves = [false, false, false, false, false, false];
+      this.puzzleAlert = 'PRESSURE SURGE! ENGAGE LOWEST PSI FIRST — SEALS RESET!';
+      this.puzzleAlertSeq += 1;
+      this.world.setMissionProgressVisual('exit_repair', 0, false);
+      this.emitHud();
     }
   }
 
   private completeCurrentMission(missionId: MissionId): void {
     const def = MISSION_SEQUENCE.find((m) => m.id === missionId);
     this.activePuzzlePlayerId = null;
+    this.puzzleAlert = null;
     this.currentMissionIdx = Math.min(MISSION_SEQUENCE.length, this.currentMissionIdx + 1);
     soundEngine.playMissionComplete();
 
@@ -1128,21 +1389,78 @@ export class JupiterGameEngine {
     }
   }
 
+  private assignEscapeKeyDrawer(): void {
+    if (this.escapeKeyClaimedWorld) return;
+    const isDeepPrefix = (id: string) =>
+      id.startsWith('dr_arm_') ||
+      id.startsWith('dr_sec_') ||
+      id.startsWith('dr_rea_') ||
+      id.startsWith('dr_sto_') ||
+      id.startsWith('dr_eng_') ||
+      id.startsWith('dr_med_') ||
+      id.startsWith('dr_lab_') ||
+      id.startsWith('dr_qtr_') ||
+      id.startsWith('dr_comm_') ||
+      id.startsWith('dr_mnt_');
+
+    const distToNearestPlayer = (x: number, z: number): number => {
+      if (this.players.length === 0) return 999;
+      return Math.min(...this.players.map((pl) => Math.hypot(pl.x - x, pl.z - z)));
+    };
+
+    const deepFar = this.world.drawers.filter(
+      (dr) => !dr.opened && isDeepPrefix(dr.id) && distToNearestPlayer(dr.position.x, dr.position.z) >= 18
+    );
+    const deepAny = this.world.drawers.filter((dr) => !dr.opened && isDeepPrefix(dr.id));
+    const anyUnopened = this.world.drawers.filter((dr) => !dr.opened);
+
+    const pool = deepFar.length > 0 ? deepFar : deepAny.length > 0 ? deepAny : anyUnopened;
+    if (pool.length > 0) {
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      this.escapeKeyDrawerId = pick.id;
+      return;
+    }
+
+    // Fallback if player exhausted all 53 drawers prior to Escape Phase: re-seal a deep vault drawer
+    const deepAll = this.world.drawers.filter((dr) => isDeepPrefix(dr.id));
+    const candidates = deepAll.length > 0 ? deepAll : this.world.drawers;
+    if (candidates.length > 0) {
+      const sorted = [...candidates].sort(
+        (a, b) =>
+          distToNearestPlayer(b.position.x, b.position.z) -
+          distToNearestPlayer(a.position.x, a.position.z)
+      );
+      const chosen = sorted[0];
+      chosen.opened = false;
+      chosen.openProgress = 0;
+      chosen.rig.drawerGroup.position.z = 0.02;
+      chosen.rig.ledMat.color.setHex(0xf59e0b);
+      chosen.rig.ledMat.emissive.setHex(0xf59e0b);
+      chosen.loot = 'escape_key';
+      chosen.lootTaken = false;
+      if (chosen.lootMesh) chosen.rig.itemAnchor.remove(chosen.lootMesh);
+      chosen.lootMesh = createSupplyPickupModel('escape_key');
+      chosen.lootMesh.visible = false;
+      chosen.rig.itemAnchor.add(chosen.lootMesh);
+      this.escapeKeyDrawerId = chosen.id;
+    }
+  }
+
   private triggerEscapePhase(): void {
     if (this.escapePhase) return;
     this.escapePhase = true;
     this.missionBannerText =
-      'ESCAPE PHASE ACTIVE — FIND THE ESCAPE KEY & REACH THE EXIT!';
+      'ESCAPE PHASE ACTIVE — SEARCH SHIP SECTORS TO LOCATE THE ESCAPE KEY!';
     this.missionBannerTimer = 6.5;
 
     soundEngine.playEscapePhaseAlarm();
     this.inputManager.pushNotification(
-      'ALL MISSIONS COMPLETE — ESCAPE PHASE INITIATED!',
+      'ALL MISSIONS COMPLETE — ESCAPE KEY HIDDEN IN SHIP SECTORS!',
       'warn'
     );
 
     for (const pl of this.players) {
-      this.showToast(pl, 'ESCAPE KEY ACTIVE — HEAD FOR SE AIRLOCK!');
+      this.showToast(pl, 'SEARCH DECK DRAWERS FOR HIDDEN ESCAPE KEY!');
     }
 
     // Shift ship atmosphere into emergency crimson tension
@@ -1152,6 +1470,10 @@ export class JupiterGameEngine {
     if (this.lanMode === 'client') {
       this.emitHud();
       return;
+    }
+
+    if (!this.escapeKeyDrawerId && !this.escapeKeyClaimedWorld) {
+      this.assignEscapeKeyDrawer();
     }
 
     // Spawn additional dynamic Keys with the strict 45% active-awareness rule
@@ -2012,9 +2334,57 @@ export class JupiterGameEngine {
     return best;
   }
 
-  private getSlotDeviceType(slotIdx: number): InputDeviceType {
-    const slot = this.inputManager.getJoinedSlots()[slotIdx];
+  private getSlotDeviceType(playerId: number): InputDeviceType {
+    const slot = this.getSlotForPlayer(playerId);
     return slot?.deviceType ?? 'gamepad';
+  }
+
+  private computeAimAssistSensitivityScale(p: PlayerEntity, devType: InputDeviceType): number {
+    const enabled = this.settings.aimAssistUserOverride
+      ? this.settings.aimAssist
+      : this.settings.aimAssist || devType === 'gamepad' || devType === 'touch';
+    if (!enabled) return 1.0;
+
+    if (p.slots[p.activeSlot]?.type !== 'gun' || this.keys.length === 0) {
+      return 1.0;
+    }
+
+    const eyeY = p.y + 1.62;
+    const cosP = Math.cos(p.pitch);
+    const fwdX = -Math.sin(p.yaw) * cosP;
+    const fwdY = Math.sin(p.pitch);
+    const fwdZ = -Math.cos(p.yaw) * cosP;
+
+    let strongestAssist = 0;
+    for (const k of this.keys) {
+      const dx = k.x - p.x;
+      const dy = 1.15 - eyeY;
+      const dz = k.z - p.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq > 40 * 40 || distSq < 0.25) continue;
+
+      const dist3d = Math.sqrt(distSq);
+      const dot = (fwdX * dx + fwdY * dy + fwdZ * dz) / dist3d;
+      if (dot <= 0.88) continue;
+
+      if (!hasLineOfSight(p.x, p.z, k.x, k.z, this.exitUnlocked, this.securityUnlocked)) {
+        continue;
+      }
+
+      const angleRad = Math.acos(Math.min(1, Math.max(-1, dot)));
+      const assistCone = Math.min(0.28, Math.max(0.13, Math.atan2(1.35, Math.max(2.0, dist3d)) * 1.9));
+      if (angleRad >= assistCone) continue;
+
+      const t = 1 - angleRad / assistCone;
+      const smooth = t * t * (3 - 2 * t);
+      if (smooth > strongestAssist) {
+        strongestAssist = smooth;
+      }
+    }
+
+    if (strongestAssist <= 0) return 1.0;
+    const minScale = p.aiming ? 0.38 : 0.48;
+    return 1.0 - strongestAssist * (1.0 - minScale);
   }
 
   private updatePlayerInteraction(p: PlayerEntity, interactPressed: boolean): void {
@@ -2105,7 +2475,7 @@ export class JupiterGameEngine {
       }
     }
 
-    // 5. Searchable Drawer Cabinets (unique Escape Key discovery fallback in Escape Phase!)
+    // 5. Searchable Drawer Cabinets (Hidden Deep-Sector Escape Key + Triangulation Clues)
     for (const dr of this.world.drawers) {
       const d = Math.hypot(dr.position.x - p.x, dr.position.z - p.z);
       if (d > 2.35) continue;
@@ -2118,7 +2488,11 @@ export class JupiterGameEngine {
           dr.rig.ledMat.emissive.setHex(0x000000);
           soundEngine.playDrawerOpen();
 
-          if (this.escapePhase && !this.escapeKeyClaimedWorld && (!dr.loot || dr.loot === 'battery')) {
+          if (this.escapePhase && !this.escapeKeyClaimedWorld && !this.escapeKeyDrawerId) {
+            this.assignEscapeKeyDrawer();
+          }
+
+          if (this.escapePhase && !this.escapeKeyClaimedWorld && dr.id === this.escapeKeyDrawerId) {
             this.escapeKeyClaimedWorld = true;
             dr.loot = 'escape_key';
             dr.lootTaken = false;
@@ -2128,15 +2502,39 @@ export class JupiterGameEngine {
             dr.rig.itemAnchor.add(dr.lootMesh);
             soundEngine.playEscapeKeyFound();
             this.inputManager.pushNotification(
-              `${p.label} FOUND THE ESCAPE KEY IN A DRAWER!`,
+              `${p.label} LOCATED THE ESCAPE KEY!`,
               'mission'
             );
             this.showToast(p, 'FOUND ESCAPE KEY!');
-          } else if (dr.loot && dr.lootMesh) {
-            dr.lootMesh.visible = true;
-            this.showToast(p, `FOUND ${SUPPLY_META[dr.loot].label}`);
           } else {
-            this.showToast(p, 'DRAWER ALREADY EMPTY');
+            if (dr.loot && dr.lootMesh) {
+              dr.lootMesh.visible = true;
+            }
+            if (this.escapePhase && !this.escapeKeyClaimedWorld && this.escapeKeyDrawerId) {
+              const targetDr = this.world.drawers.find((cand) => cand.id === this.escapeKeyDrawerId);
+              if (targetDr) {
+                const dx = targetDr.position.x - p.x;
+                const dz = targetDr.position.z - p.z;
+                const dist = Math.round(Math.hypot(dx, dz));
+                const targetSec = getSectorName(targetDr.position.x, targetDr.position.z);
+                const curSec = getSectorName(p.x, p.z);
+                const prefix = dr.loot ? `${SUPPLY_META[dr.loot].label} · ` : 'NO KEY · ';
+                if (targetSec === curSec) {
+                  this.showToast(p, `${prefix}STRONG SIGNAL IN THIS SECTOR!`);
+                } else if (dist <= 18) {
+                  this.showToast(p, `${prefix}KEYCARD PING NEARBY (< 18m)`);
+                } else {
+                  const ns = Math.abs(dz) > 8 ? (dz < 0 ? 'N' : 'S') : '';
+                  const ew = Math.abs(dx) > 8 ? (dx > 0 ? 'E' : 'W') : '';
+                  const bearing = `${ns}${ew}` || 'CENTRAL';
+                  this.showToast(p, `${prefix}TRACE PING: ${bearing} WING`);
+                }
+              }
+            } else if (dr.loot && dr.lootMesh) {
+              this.showToast(p, `FOUND ${SUPPLY_META[dr.loot].label}`);
+            } else {
+              this.showToast(p, 'DRAWER ALREADY EMPTY');
+            }
           }
         }
         return;
@@ -2184,7 +2582,26 @@ export class JupiterGameEngine {
   }
 
   private updatePlayers(dt: number): void {
-    const joinedSlots = this.inputManager.getJoinedSlots();
+    const emptyInput: PlayerInputFrame = {
+      moveForward: 0,
+      moveRight: 0,
+      lookYawDelta: 0,
+      lookPitchDelta: 0,
+      fireHeld: false,
+      fireJust: false,
+      aimHeld: false,
+      interactJust: false,
+      reloadJust: false,
+      flashlightJust: false,
+      jumpJust: false,
+      cycleWeaponJust: false,
+      directSlotIndex: null,
+      swapSlotJust: false,
+      swapTargetSlot: null,
+      cycleSlotJust: 0,
+      useItemJust: false,
+      dropItemJust: false,
+    };
 
     for (const p of this.players) {
       if (p.toastTimer > 0) {
@@ -2224,8 +2641,10 @@ export class JupiterGameEngine {
         continue;
       }
 
-      const sampleIdx = this.lanMode !== 'none' ? 0 : p.id;
-      const input: PlayerInputFrame = this.inputManager.samplePlayerInput(sampleIdx, dt);
+      const activeSlot = this.getSlotForPlayer(this.lanMode !== 'none' ? 0 : p.id);
+      const input: PlayerInputFrame = activeSlot
+        ? this.inputManager.samplePlayerInput(activeSlot.slotIndex, dt)
+        : emptyInput;
 
       if (p.reloading) {
         p.reloadTimer -= dt;
@@ -2245,8 +2664,16 @@ export class JupiterGameEngine {
       const puzzleFrozen = this.activePuzzlePlayerId === p.id;
 
       if (!p.downed && !p.escaped && !puzzleFrozen) {
-        p.yaw += input.lookYawDelta;
-        p.pitch = THREE.MathUtils.clamp(p.pitch + input.lookPitchDelta, -1.15, 1.15);
+        const assistScale = this.computeAimAssistSensitivityScale(
+          p,
+          activeSlot?.deviceType ?? this.inputManager.getActiveInputMode()
+        );
+        p.yaw += input.lookYawDelta * assistScale;
+        p.pitch = THREE.MathUtils.clamp(
+          p.pitch + input.lookPitchDelta * assistScale,
+          -1.15,
+          1.15
+        );
 
         if (input.swapTargetSlot !== null) {
           if (this.lanMode === 'client') {
@@ -2407,9 +2834,6 @@ export class JupiterGameEngine {
         p.swayX = THREE.MathUtils.damp(p.swayX, 0, 10, dt);
         p.swayY = THREE.MathUtils.damp(p.swayY, 0, 10, dt);
         p.prompt = 'INTERACTING WITH STATION TERMINAL...';
-        if (input.jumpJust) {
-          this.closeMissionPuzzle();
-        }
       } else if (p.downed) {
         p.aiming = false;
         p.prompt = 'DOWNED — TEAMMATE CAN REVIVE WITH BANDAGE OR MEDKIT';
@@ -2421,9 +2845,9 @@ export class JupiterGameEngine {
       p.equipAnim = THREE.MathUtils.damp(p.equipAnim, 0, 13, dt);
       p.slideKick = THREE.MathUtils.damp(p.slideKick, 0, 24, dt);
 
-      const slotInfo = joinedSlots[p.id];
+      const slotInfo = this.getSlotForPlayer(this.lanMode !== 'none' ? 0 : p.id);
       if (!slotInfo && !p.prompt) {
-        p.prompt = `SLOT ${p.label}: PRESS ANY BUTTON ON CONTROLLER TO JOIN`;
+        p.prompt = `NO INPUT ASSIGNED FOR ${p.label}`;
       } else if (slotInfo && !slotInfo.connected && !p.prompt) {
         p.prompt = `${p.label} CONTROLLER DISCONNECTED — RECONNECT TO RESUME`;
       }
@@ -3076,16 +3500,16 @@ export class JupiterGameEngine {
 
   private getCurrentMissionProgress(): { done: number; max: number } {
     if (this.currentMissionIdx === 0) {
-      return { done: this.wireMatched.filter(Boolean).length, max: 4 };
+      return { done: this.wireMatched.filter(Boolean).length, max: 5 };
     }
     if (this.currentMissionIdx === 1) {
       return {
-        done: this.commsBands.filter((b, i) => Math.abs(b - this.commsTargets[i]) <= 6).length,
-        max: 3,
+        done: this.commsLocked.filter(Boolean).length,
+        max: 4,
       };
     }
     if (this.currentMissionIdx === 2) {
-      return { done: this.exitValves.filter(Boolean).length, max: 4 };
+      return { done: this.exitValves.filter(Boolean).length, max: 6 };
     }
     return { done: 3, max: 3 };
   }
@@ -3176,6 +3600,8 @@ export class JupiterGameEngine {
       this.executeWirePuzzle(action.leftIdx, action.rightIdx);
     } else if (action.type === 'puzzle_comms') {
       this.executeCommsBandPuzzle(action.bandIdx, action.val);
+    } else if (action.type === 'puzzle_comms_lock') {
+      this.executeCommsLockPuzzle(action.bandIdx);
     } else if (action.type === 'puzzle_valve') {
       this.executeExitValvePuzzle(action.valveIdx);
     }
@@ -3235,12 +3661,16 @@ export class JupiterGameEngine {
       currentMissionIdx: this.currentMissionIdx,
       escapePhase: this.escapePhase,
       escapeKeyClaimedWorld: this.escapeKeyClaimedWorld,
+      escapeKeyDrawerId: this.escapeKeyDrawerId,
       escapeOrder: [...this.escapeOrder],
       wireMatched: [...this.wireMatched],
       wireRightOrder: [...this.wireRightOrder],
+      wireStrippedMask: [...this.wireStrippedMask],
       commsBands: [...this.commsBands],
       commsTargets: [...this.commsTargets],
+      commsLocked: [...this.commsLocked],
       exitValves: [...this.exitValves],
+      exitValvePressures: [...this.exitValvePressures],
       openedDrawerIds: this.world.drawers.filter((d) => d.opened).map((d) => d.id),
       openedDrawerLoots: this.world.drawers
         .filter((d) => d.opened)
@@ -3272,14 +3702,18 @@ export class JupiterGameEngine {
     this.currentMissionIdx = state.currentMissionIdx;
     this.escapePhase = state.escapePhase;
     this.escapeKeyClaimedWorld = state.escapeKeyClaimedWorld;
+    this.escapeKeyDrawerId = state.escapeKeyDrawerId ?? null;
     this.escapeOrder = [...(state.escapeOrder ?? [])];
-    this.wireMatched = [...(state.wireMatched ?? [false, false, false, false])];
-    if (Array.isArray(state.wireRightOrder) && state.wireRightOrder.length === 4) {
-      this.wireRightOrder = [...state.wireRightOrder];
-    }
-    this.commsBands = [...(state.commsBands ?? [18, 82, 34])];
-    this.commsTargets = [...(state.commsTargets ?? [72, 26, 68])];
-    this.exitValves = [...(state.exitValves ?? [false, false, false, false])];
+    this.normalizeLoadedPuzzleArrays(
+      state.wireMatched,
+      state.wireRightOrder,
+      state.wireStrippedMask,
+      state.commsBands,
+      state.commsTargets,
+      state.commsLocked,
+      state.exitValves,
+      state.exitValvePressures
+    );
 
     this.world.setSecurityUnlocked(this.securityUnlocked);
     this.world.setExitUnlocked(this.exitUnlocked);
@@ -3290,7 +3724,7 @@ export class JupiterGameEngine {
     );
     this.world.setMissionProgressVisual(
       'comms',
-      this.commsBands.filter((b, i) => Math.abs(b - this.commsTargets[i]) <= 6).length,
+      this.commsLocked.filter(Boolean).length,
       this.currentMissionIdx > 1
     );
     this.world.setMissionProgressVisual(
@@ -3410,17 +3844,21 @@ export class JupiterGameEngine {
     }
     this.escapePhase = state.escapePhase;
     this.escapeKeyClaimedWorld = state.escapeKeyClaimedWorld;
+    this.escapeKeyDrawerId = state.escapeKeyDrawerId ?? null;
     this.escapeOrder = [...state.escapeOrder];
-    this.wireMatched = [...state.wireMatched];
-    if (Array.isArray(state.wireRightOrder) && state.wireRightOrder.length === 4) {
-      this.wireRightOrder = [...state.wireRightOrder];
-    }
-    this.commsBands = [...state.commsBands];
-    this.commsTargets = [...state.commsTargets];
-    this.exitValves = [...state.exitValves];
+    this.normalizeLoadedPuzzleArrays(
+      state.wireMatched,
+      state.wireRightOrder,
+      state.wireStrippedMask,
+      state.commsBands,
+      state.commsTargets,
+      state.commsLocked,
+      state.exitValves,
+      state.exitValvePressures
+    );
 
     this.world.setMissionProgressVisual('electrical', this.wireMatched.filter(Boolean).length, this.currentMissionIdx > 0);
-    this.world.setMissionProgressVisual('comms', this.commsBands.filter((b, i) => Math.abs(b - this.commsTargets[i]) <= 6).length, this.currentMissionIdx > 1);
+    this.world.setMissionProgressVisual('comms', this.commsLocked.filter(Boolean).length, this.currentMissionIdx > 1);
     this.world.setMissionProgressVisual('exit_repair', this.exitValves.filter(Boolean).length, this.currentMissionIdx > 2);
 
     const openedSet = new Set(state.openedDrawerIds);
@@ -3539,7 +3977,7 @@ export class JupiterGameEngine {
       : cellToWorld(EXIT_DOOR_CENTER_CELL.col, EXIT_DOOR_CENTER_CELL.row);
 
     const playerSnapshots: PlayerHudSnapshot[] = this.players.map((p, idx) => {
-      const slot = this.lanMode !== 'none' ? joinedSlots[0] : joinedSlots[idx];
+      const slot = this.getSlotForPlayer(this.lanMode !== 'none' ? 0 : p.id);
       const dx = exitTarget.x - p.x;
       const dz = exitTarget.z - p.z;
       const distMeters = Math.round(Math.hypot(dx, dz));
@@ -3553,7 +3991,7 @@ export class JupiterGameEngine {
         label: p.label,
         color: p.color,
         deviceType: p.isRemote ? 'keyboard_mouse' : (slot?.deviceType ?? this.inputManager.getActiveInputMode()),
-        deviceName: p.isRemote ? 'LAN Teammate' : (slot?.deviceName ?? 'Press Controller Button'),
+        deviceName: p.isRemote ? 'LAN Teammate' : (slot?.deviceName ?? 'Unassigned'),
         connected: p.isRemote ? true : (slot ? slot.connected : false),
         isRemote: p.isRemote,
         hp: Math.ceil(p.hp),
@@ -3606,9 +4044,14 @@ export class JupiterGameEngine {
               .map((ok, idx) => (ok ? idx : -1))
               .filter((v) => v !== -1),
             wireRightOrder: [...this.wireRightOrder],
+            wireStrippedMask: [...this.wireStrippedMask],
             commsBands: [...this.commsBands],
             commsTargets: [...this.commsTargets],
+            commsLocked: [...this.commsLocked],
             exitValves: [...this.exitValves],
+            exitValvePressures: [...this.exitValvePressures],
+            puzzleAlert: this.puzzleAlert,
+            puzzleAlertSeq: this.puzzleAlertSeq,
           }
         : null;
 
@@ -3718,7 +4161,11 @@ export class JupiterGameEngine {
       this.fpsAccumFrames = 0;
     }
 
-    this.inputManager.pollGlobalDevices(dt, this.phase !== 'playing');
+    this.inputManager.pollGlobalDevices(
+      dt,
+      this.phase !== 'playing',
+      this.getPuzzleDeviceSlotIndex()
+    );
 
     if (this.phase === 'menu') {
       this.elapsedSeconds += dt;

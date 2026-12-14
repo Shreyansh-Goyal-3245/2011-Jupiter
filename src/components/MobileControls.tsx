@@ -440,11 +440,14 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       <div
         className={`absolute ${
           isPortrait
-            ? 'bottom-[calc(0.5rem+env(safe-area-inset-bottom))] max-w-[calc(100vw-12px)] p-1 gap-1'
-            : 'bottom-[calc(0.4rem+env(safe-area-inset-bottom))] max-w-[calc(100vw-240px)] p-1 gap-1'
-        } left-1/2 -translate-x-1/2 flex items-center bg-[#070b11]/92 border border-slate-700/90 shadow-2xl`}
-        onTouchStart={(e) => e.stopPropagation()}
+            ? 'bottom-[calc(0.5rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 max-w-[calc(100vw-12px)]'
+            : 'bottom-[calc(0.4rem+env(safe-area-inset-bottom))] left-[108px] right-[202px] flex justify-center pointer-events-none'
+        }`}
       >
+        <div
+          className="pointer-events-auto max-w-full overflow-x-auto p-1 gap-1 flex items-center bg-[#070b11]/92 border border-slate-700/90 shadow-2xl"
+          onTouchStart={(e) => e.stopPropagation()}
+        >
         {player.slots.map((slotItem, idx) => {
           const isSelected = player.activeSlot === idx;
           return (
@@ -547,6 +550,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             <span className="text-[8px] font-bold">DROP</span>
           </button>
         )}
+        </div>
       </div>
     </div>
   );

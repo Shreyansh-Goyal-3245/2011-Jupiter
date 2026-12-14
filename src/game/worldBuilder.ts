@@ -195,15 +195,20 @@ export function buildSpaceshipWorld(
   const floorMat = new THREE.MeshStandardMaterial({
     map: textures.floorColor,
     roughnessMap: textures.floorRoughness,
+    metalnessMap: isLow ? null : textures.floorMetalness,
     normalMap: isLow ? null : textures.floorNormal,
-    normalScale: isLow ? undefined : new THREE.Vector2(0.85, 0.85),
+    normalScale: isLow ? undefined : new THREE.Vector2(1.05, 1.05),
     aoMap: isLow ? null : textures.floorAO,
-    aoMapIntensity: isLow ? 0 : 0.85,
-    roughness: isLow ? 0.92 : 0.88,
-    metalness: isLow ? 0.18 : 0.26,
-    envMapIntensity: preset.envMapIntensity * 0.38,
+    aoMapIntensity: isLow ? 0 : 0.9,
+    roughness: isLow ? 0.9 : 0.84,
+    metalness: isLow ? 0.2 : 0.62,
+    envMapIntensity: preset.envMapIntensity * 0.55,
   });
-  const floorGeo = sharedGeo('world_floor_tile', () => new THREE.PlaneGeometry(CELL_SIZE, CELL_SIZE));
+  const floorGeo = sharedGeo('world_floor_tile', () => {
+    const g = new THREE.PlaneGeometry(CELL_SIZE, CELL_SIZE);
+    g.setAttribute('uv2', g.attributes.uv);
+    return g;
+  });
   const floorInst = new THREE.InstancedMesh(floorGeo, floorMat, floorTiles.length);
   floorInst.receiveShadow = true;
   const dummy = new THREE.Object3D();
@@ -221,14 +226,18 @@ export function buildSpaceshipWorld(
   const ceilMat = new THREE.MeshStandardMaterial({
     map: textures.ceilingColor,
     normalMap: isLow ? null : textures.ceilingNormal,
-    normalScale: isLow ? undefined : new THREE.Vector2(0.6, 0.6),
+    normalScale: isLow ? undefined : new THREE.Vector2(0.75, 0.75),
     aoMap: isLow ? null : textures.ceilingAO,
-    aoMapIntensity: isLow ? 0 : 0.7,
-    roughness: 0.94,
-    metalness: isLow ? 0.14 : 0.24,
-    envMapIntensity: preset.envMapIntensity * 0.45,
+    aoMapIntensity: isLow ? 0 : 0.78,
+    roughness: 0.9,
+    metalness: isLow ? 0.16 : 0.34,
+    envMapIntensity: preset.envMapIntensity * 0.48,
   });
-  const ceilGeo = sharedGeo('world_ceil_tile', () => new THREE.PlaneGeometry(CELL_SIZE, CELL_SIZE));
+  const ceilGeo = sharedGeo('world_ceil_tile', () => {
+    const g = new THREE.PlaneGeometry(CELL_SIZE, CELL_SIZE);
+    g.setAttribute('uv2', g.attributes.uv);
+    return g;
+  });
   const ceilInst = new THREE.InstancedMesh(ceilGeo, ceilMat, ceilTiles.length);
   ceilTiles.forEach((pos, idx) => {
     dummy.position.set(pos.x, WALL_HEIGHT, pos.z);
@@ -242,20 +251,26 @@ export function buildSpaceshipWorld(
   root.add(ceilInst);
 
   // =========================================================================
-  // BULKHEAD WALLS — '#' cells only
+  // BULKHEAD WALLS — '#' cells only + 3D Instanced Architectural Trim
   // =========================================================================
-  const wallGeo = sharedGeo('world_wall_box', () => new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT, CELL_SIZE));
+  const wallGeo = sharedGeo('world_wall_box', () => {
+    const g = new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT, CELL_SIZE);
+    g.setAttribute('uv2', g.attributes.uv);
+    return g;
+  });
   const wallMat = new THREE.MeshStandardMaterial({
     map: textures.wallColor,
     bumpMap: textures.wallBump,
-    bumpScale: isLow ? 0 : 0.04,
+    bumpScale: isLow ? 0 : 0.035,
+    roughnessMap: isLow ? null : textures.wallRoughness,
+    metalnessMap: isLow ? null : textures.wallMetalness,
     normalMap: isLow ? null : textures.wallNormal,
-    normalScale: isLow ? undefined : new THREE.Vector2(0.85, 0.85),
+    normalScale: isLow ? undefined : new THREE.Vector2(1.05, 1.05),
     aoMap: isLow ? null : textures.wallAO,
-    aoMapIntensity: isLow ? 0 : 0.75,
-    roughness: isLow ? 0.82 : 0.76,
-    metalness: isLow ? 0.22 : 0.32,
-    envMapIntensity: preset.envMapIntensity * 0.6,
+    aoMapIntensity: isLow ? 0 : 0.85,
+    roughness: isLow ? 0.82 : 0.85,
+    metalness: isLow ? 0.25 : 0.65,
+    envMapIntensity: preset.envMapIntensity * 0.72,
   });
 
   const wallCells: { x: number; z: number }[] = [];
@@ -287,6 +302,120 @@ export function buildSpaceshipWorld(
   wallInstanced.matrixAutoUpdate = false;
   root.add(wallInstanced);
   wallMeshes.push(wallInstanced);
+
+  // Exposed bulkhead architectural trim: floor kickplates, upper cornice rails, and vertical pilasters
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: 0x16202e,
+    roughness: 0.42,
+    metalness: 0.82,
+    envMapIntensity: preset.envMapIntensity * 0.75,
+  });
+  const pilasterMat = new THREE.MeshStandardMaterial({
+    color: 0x243247,
+    roughness: 0.36,
+    metalness: 0.86,
+    envMapIntensity: preset.envMapIntensity * 0.8,
+  });
+  const sillMat = new THREE.MeshStandardMaterial({
+    color: 0x283548,
+    roughness: 0.45,
+    metalness: 0.78,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+
+  const exposedFaces: { x: number; z: number; yaw: number }[] = [];
+  const sillStrips: { x: number; z: number; yaw: number }[] = [];
+  const isWalkTile = (c: number, r: number): boolean => {
+    if (r < 0 || r >= GRID_ROWS || c < 0 || c >= GRID_COLS) return false;
+    const ch = SHIP_MAP[r][c];
+    return ch === '.' || ch === 'X';
+  };
+  const halfCell = CELL_SIZE * 0.5;
+  for (let r = 0; r < GRID_ROWS; r++) {
+    for (let c = 0; c < GRID_COLS; c++) {
+      const ch = SHIP_MAP[r][c];
+      if (ch === '#') {
+        const w = cellToWorld(c, r);
+        if (isWalkTile(c, r - 1)) exposedFaces.push({ x: w.x, z: w.z - halfCell, yaw: 0 });
+        if (isWalkTile(c, r + 1)) exposedFaces.push({ x: w.x, z: w.z + halfCell, yaw: Math.PI });
+        if (isWalkTile(c + 1, r)) exposedFaces.push({ x: w.x + halfCell, z: w.z, yaw: Math.PI / 2 });
+        if (isWalkTile(c - 1, r)) exposedFaces.push({ x: w.x - halfCell, z: w.z, yaw: -Math.PI / 2 });
+      } else if (ch === '.') {
+        // Detect narrow 1-2 cell corridor/doorway thresholds bounded by opposite '#' walls
+        const w = cellToWorld(c, r);
+        const wallNS = SHIP_MAP[r - 1]?.[c] === '#' && SHIP_MAP[r + 1]?.[c] === '#';
+        const wallEW = SHIP_MAP[r]?.[c - 1] === '#' && SHIP_MAP[r]?.[c + 1] === '#';
+        if (wallNS && !wallEW && c % 4 === 0) {
+          sillStrips.push({ x: w.x, z: w.z, yaw: Math.PI / 2 });
+        } else if (wallEW && !wallNS && r % 4 === 0) {
+          sillStrips.push({ x: w.x, z: w.z, yaw: 0 });
+        }
+      }
+    }
+  }
+
+  if (exposedFaces.length > 0) {
+    const baseboardGeo = sharedGeo('arch_baseboard', () => new THREE.BoxGeometry(CELL_SIZE, 0.14, 0.08));
+    const corniceGeo = sharedGeo('arch_cornice', () => new THREE.BoxGeometry(CELL_SIZE, 0.12, 0.09));
+    const pilasterGeo = sharedGeo('arch_pilaster', () => new THREE.BoxGeometry(0.18, WALL_HEIGHT, 0.11));
+
+    const baseboardInst = new THREE.InstancedMesh(baseboardGeo, trimMat, exposedFaces.length);
+    const corniceInst = new THREE.InstancedMesh(corniceGeo, trimMat, exposedFaces.length);
+    const pilasterInst = new THREE.InstancedMesh(pilasterGeo, pilasterMat, exposedFaces.length);
+
+    exposedFaces.forEach((f, idx) => {
+      const cosY = Math.cos(f.yaw);
+      const sinY = Math.sin(f.yaw);
+      // Local +Z faces outward for yaw=0 (wait: r-1 has z = -halfCell, outward normal is -Z -> yaw=0 local -Z,
+      // Wait: r-1 is north of '#' cell, so outward normal points -Z. For yaw=0, -Z offset uses -0.04)
+      const signZ = f.yaw === 0 ? -1 : f.yaw === Math.PI ? 1 : 0;
+      const signX = f.yaw === Math.PI / 2 ? 1 : f.yaw === -Math.PI / 2 ? -1 : 0;
+      const rotY = Math.abs(sinY) > 0.5 ? Math.PI / 2 : 0;
+
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.set(1, 1, 1);
+
+      dummy.position.set(f.x + signX * 0.035, 0.07, f.z + signZ * 0.035);
+      dummy.updateMatrix();
+      baseboardInst.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(f.x + signX * 0.04, WALL_HEIGHT - 0.06, f.z + signZ * 0.04);
+      dummy.updateMatrix();
+      corniceInst.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(f.x + signX * 0.045 + cosY * 0, WALL_HEIGHT * 0.5, f.z + signZ * 0.045);
+      dummy.updateMatrix();
+      pilasterInst.setMatrixAt(idx, dummy.matrix);
+    });
+
+    [baseboardInst, corniceInst, pilasterInst].forEach((inst) => {
+      inst.receiveShadow = true;
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      inst.matrixAutoUpdate = false;
+      root.add(inst);
+    });
+  }
+
+  if (sillStrips.length > 0) {
+    const sillGeo = sharedGeo('arch_floor_sill', () => new THREE.BoxGeometry(CELL_SIZE * 0.98, 0.016, 0.36));
+    const sillInst = new THREE.InstancedMesh(sillGeo, sillMat, sillStrips.length);
+    sillInst.receiveShadow = true;
+    sillStrips.forEach((s, idx) => {
+      dummy.position.set(s.x, 0.008, s.z);
+      dummy.rotation.set(0, s.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      sillInst.setMatrixAt(idx, dummy.matrix);
+    });
+    sillInst.instanceMatrix.needsUpdate = true;
+    sillInst.computeBoundingSphere();
+    sillInst.matrixAutoUpdate = false;
+    root.add(sillInst);
+  }
+  dummy.rotation.set(0, 0, 0);
 
   // =========================================================================
   // OBSERVATION VIEWPORT GLASS ('G' cells)
@@ -1238,6 +1367,16 @@ export function buildSpaceshipWorld(
     metalness: 0.15,
     envMapIntensity: preset.envMapIntensity * 0.5,
   });
+  const fixtureFrameMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.4,
+    metalness: 0.82,
+  });
+  const fixtureHousingInst = new THREE.InstancedMesh(
+    sharedGeo('emerg_fixture_housing', () => new THREE.BoxGeometry(0.78, 0.06, 0.34)),
+    fixtureFrameMat,
+    EMERGENCY_LIGHTS.length
+  );
   const fixtureInst = new THREE.InstancedMesh(
     sharedGeo('emerg_fixture_bar', () => new THREE.BoxGeometry(0.6, 0.08, 0.2)),
     fixtureInstMat,
@@ -1255,9 +1394,13 @@ export function buildSpaceshipWorld(
 
   const fixtureSpecs: EmergencyFixtureSpec[] = EMERGENCY_LIGHTS.map((lp, idx) => {
     const pos = cellToWorld(lp.col, lp.row);
-    dummy.position.set(pos.x, WALL_HEIGHT - 0.06, pos.z);
+    dummy.position.set(pos.x, WALL_HEIGHT - 0.03, pos.z);
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    fixtureHousingInst.setMatrixAt(idx, dummy.matrix);
+
+    dummy.position.set(pos.x, WALL_HEIGHT - 0.06, pos.z);
     dummy.updateMatrix();
     fixtureInst.setMatrixAt(idx, dummy.matrix);
     fixtureInst.setColorAt(idx, tmpColor.setHex(lp.color));
@@ -1274,13 +1417,16 @@ export function buildSpaceshipWorld(
       curIntensity: lp.intensity,
     };
   });
+  fixtureHousingInst.instanceMatrix.needsUpdate = true;
+  fixtureHousingInst.computeBoundingSphere();
+  fixtureHousingInst.matrixAutoUpdate = false;
   fixtureInst.instanceMatrix.needsUpdate = true;
   if (fixtureInst.instanceColor) fixtureInst.instanceColor.needsUpdate = true;
   fixtureInst.computeBoundingSphere();
   fixtureInst.matrixAutoUpdate = false;
-  root.add(fixtureInst);
+  root.add(fixtureHousingInst, fixtureInst);
 
-  const hemi = new THREE.HemisphereLight(0x24344d, 0x06080c, 0.22);
+  const hemi = new THREE.HemisphereLight(0x2c405e, 0x080c12, 0.28);
   root.add(hemi);
 
   let doorOpenAmount = 0;
@@ -1422,6 +1568,7 @@ export function buildSpaceshipWorld(
     rebuildTextures: (nextTextures: ProceduralTextureSet) => {
       floorMat.map = nextTextures.floorColor;
       floorMat.roughnessMap = nextTextures.floorRoughness;
+      floorMat.metalnessMap = isLow ? null : nextTextures.floorMetalness;
       if (!isLow) {
         floorMat.normalMap = nextTextures.floorNormal;
         floorMat.aoMap = nextTextures.floorAO;
@@ -1437,6 +1584,8 @@ export function buildSpaceshipWorld(
 
       wallMat.map = nextTextures.wallColor;
       wallMat.bumpMap = nextTextures.wallBump;
+      wallMat.roughnessMap = isLow ? null : nextTextures.wallRoughness;
+      wallMat.metalnessMap = isLow ? null : nextTextures.wallMetalness;
       if (!isLow) {
         wallMat.normalMap = nextTextures.wallNormal;
         wallMat.aoMap = nextTextures.wallAO;
@@ -1654,6 +1803,9 @@ export function buildSpaceshipWorld(
       floorMat.dispose();
       ceilMat.dispose();
       wallMat.dispose();
+      trimMat.dispose();
+      pilasterMat.dispose();
+      sillMat.dispose();
       glassFrameMat.dispose();
       viewportGlassMat.dispose();
       jupMat.dispose();
@@ -1664,6 +1816,7 @@ export function buildSpaceshipWorld(
       crateMat.dispose();
       secDoorMat.dispose();
       doorMat.dispose();
+      fixtureFrameMat.dispose();
       fixtureInstMat.dispose();
       dustGeo.dispose();
       steamPlumes.forEach((sp) => sp.points.geometry.dispose());

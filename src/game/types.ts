@@ -193,7 +193,7 @@ export const MISSION_SEQUENCE: MissionDefinition[] = [
     title: 'Fix the Electrical Panel',
     shortTitle: 'ELECTRICAL PANEL',
     location: 'REACTOR CORE',
-    description: 'Connect all 4 matching power conduits inside the damaged Reactor breaker box.',
+    description: 'Match all 5 reactor voltage conduits to their target bus pins. Wrong connections trip a live breaker.',
   },
   {
     id: 'comms',
@@ -201,7 +201,7 @@ export const MISSION_SEQUENCE: MissionDefinition[] = [
     title: 'Restore Communications',
     shortTitle: 'RESTORE COMMS',
     location: 'COMMUNICATIONS ROOM',
-    description: 'Align all 3 shipboard transceiver frequencies inside the Communications Room.',
+    description: 'Tune each of the 4 transceiver bands within ±3 MHz and LOCK the carrier before harmonic bleed drifts it.',
   },
   {
     id: 'exit_repair',
@@ -209,7 +209,7 @@ export const MISSION_SEQUENCE: MissionDefinition[] = [
     title: 'Repair the Emergency Exit',
     shortTitle: 'REPAIR EXIT LOCK',
     location: 'EMERGENCY ESCAPE',
-    description: 'Engage the 4 hydraulic airlock latches beside the Emergency Escape Blast Door.',
+    description: 'Engage all 6 hydraulic airlock valves in strict ascending PSI pressure order without venting.',
   },
 ];
 
@@ -217,11 +217,16 @@ export interface ActivePuzzleSession {
   missionId: MissionId;
   playerId: number;
   deviceType: InputDeviceType;
-  wireMatched: number[]; // indices 0..3 already connected
-  wireRightOrder: number[]; // shuffled target colors 0..3
-  commsBands: number[]; // 3 frequency sliders 0..100
-  commsTargets: number[]; // 3 target bands 15..85
-  exitValves: boolean[]; // 4 latches
+  wireMatched: number[]; // indices 0..4 already connected
+  wireRightOrder: number[]; // shuffled target indices 0..4
+  wireStrippedMask: number[]; // right socket indices with worn/charred insulation (must match by voltage/bus ID)
+  commsBands: number[]; // 4 frequency sliders 0..100
+  commsTargets: number[]; // 4 target bands 15..85
+  commsLocked: boolean[]; // 4 lock states
+  exitValves: boolean[]; // 6 hydraulic valves
+  exitValvePressures: number[]; // PSI label per valve button (e.g. 120..720 PSI)
+  puzzleAlert: string | null;
+  puzzleAlertSeq: number;
 }
 
 export interface MissionHudState {
@@ -436,6 +441,8 @@ export interface GameSettings {
   effectsLevel: 0 | 1 | 2;
   renderDistance: number;
   showFps: boolean;
+  aimAssist: boolean;
+  aimAssistUserOverride?: boolean;
   localNetworkEnabled: boolean;
   username: string;
   keybinds: KeyboardKeybinds;
@@ -486,6 +493,8 @@ export function createInitialSettings(): GameSettings {
     effectsLevel: cfg.effectsLevel,
     renderDistance: cfg.renderDistance,
     showFps: false,
+    aimAssist: isTouchPrimaryDevice(),
+    aimAssistUserOverride: false,
     localNetworkEnabled: false,
     username: `CREW-${Math.floor(100 + Math.random() * 899)}`,
     keybinds: { ...DEFAULT_KB_KEYBINDS },
@@ -520,6 +529,9 @@ export function loadPersistedSettings(): GameSettings {
         typeof parsed.renderDistance === 'number'
           ? Math.max(36, Math.min(115, parsed.renderDistance))
           : presetCfg.renderDistance,
+      aimAssist:
+        typeof parsed.aimAssist === 'boolean' ? parsed.aimAssist : defaults.aimAssist,
+      aimAssistUserOverride: Boolean(parsed.aimAssistUserOverride),
       username:
         typeof parsed.username === 'string' && parsed.username.trim().length > 0
           ? parsed.username.trim().slice(0, 18)
@@ -663,8 +675,7 @@ export type MenuNavEvent =
   | 'right'
   | 'confirm'
   | 'back'
-  | 'pause'
-  | 'minimap';
+  | 'pause';
 
 export interface WorldCollider {
   type: 'circle' | 'obb';
@@ -715,12 +726,16 @@ export interface OfflineSaveRecord {
   currentMissionIdx: number;
   escapePhase: boolean;
   escapeKeyClaimedWorld: boolean;
+  escapeKeyDrawerId?: string | null;
   escapeOrder: number[];
   wireMatched: boolean[];
   wireRightOrder: number[];
+  wireStrippedMask?: number[];
   commsBands: number[];
   commsTargets: number[];
+  commsLocked?: boolean[];
   exitValves: boolean[];
+  exitValvePressures?: number[];
   openedDrawers: { id: string; loot: SupplyType | null; lootTaken: boolean }[];
   collectedSupplyIds: string[];
   droppedSupplies: { type: SupplyType; x: number; z: number }[];
@@ -916,12 +931,16 @@ export interface NetMatchState {
   currentMissionIdx: number;
   escapePhase: boolean;
   escapeKeyClaimedWorld: boolean;
+  escapeKeyDrawerId?: string | null;
   escapeOrder: number[];
   wireMatched: boolean[];
   wireRightOrder?: number[];
+  wireStrippedMask?: number[];
   commsBands: number[];
   commsTargets: number[];
+  commsLocked?: boolean[];
   exitValves: boolean[];
+  exitValvePressures?: number[];
   openedDrawerIds: string[];
   openedDrawerLoots?: { id: string; loot: SupplyType | null; lootTaken: boolean }[];
   takenDrawerIds: string[];
@@ -941,6 +960,7 @@ export type LanGameAction =
   | { type: 'swap_slot'; slotIndex: number; targetSlot: number }
   | { type: 'puzzle_wire'; slotIndex: number; leftIdx: number; rightIdx: number }
   | { type: 'puzzle_comms'; slotIndex: number; bandIdx: number; val: number }
+  | { type: 'puzzle_comms_lock'; slotIndex: number; bandIdx: number }
   | { type: 'puzzle_valve'; slotIndex: number; valveIdx: number };
 
 

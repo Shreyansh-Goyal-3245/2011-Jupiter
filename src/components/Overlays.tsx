@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Gamepad2,
@@ -16,15 +16,18 @@ import {
   GameHudSnapshot,
   GameSettings,
   GraphicsPresetId,
+  InputDeviceType,
   JoinedDeviceSlot,
   KeyboardKeybinds,
   MenuNavEvent,
   createInitialSettings,
   getControlHintsForDevice,
 } from '../game/types';
+import { ControllerTextPad } from './ControllerTextPad';
 
 interface SettingsModalProps {
   settings: GameSettings;
+  activeInputMode: InputDeviceType;
   onChange: (next: GameSettings) => void;
   onClose: () => void;
   subscribeNav: (cb: (ev: MenuNavEvent) => void) => () => void;
@@ -34,14 +37,30 @@ const PRESET_ORDER: GraphicsPresetId[] = ['low', 'medium', 'high'];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
+  activeInputMode,
   onChange,
   onClose,
   subscribeNav,
 }) => {
   const [focusRow, setFocusRow] = useState(0);
+  const [editingUsername, setEditingUsername] = useState(false);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const effectiveAimAssist = settings.aimAssistUserOverride
+    ? settings.aimAssist
+    : settings.aimAssist || activeInputMode === 'gamepad' || activeInputMode === 'touch';
 
   const update = <K extends keyof GameSettings>(key: K, val: GameSettings[K]) => {
     onChange({ ...settings, [key]: val });
+  };
+
+  const toggleAimAssist = (nextVal?: boolean) => {
+    const target = typeof nextVal === 'boolean' ? nextVal : !effectiveAimAssist;
+    onChange({
+      ...settings,
+      aimAssist: target,
+      aimAssistUserOverride: true,
+    });
   };
 
   const applyPreset = (presetId: GraphicsPresetId) => {
@@ -57,11 +76,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   useEffect(() => {
+    const el = scrollRef.current?.querySelector(`[data-settings-row="${focusRow}"]`);
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [focusRow]);
+
+  useEffect(() => {
+    const TOTAL_ROWS = 19;
     return subscribeNav((ev) => {
+      if (editingUsername) return;
       if (ev === 'up') {
-        setFocusRow((r) => (r + 14) % 15);
+        setFocusRow((r) => (r + TOTAL_ROWS - 1) % TOTAL_ROWS);
       } else if (ev === 'down') {
-        setFocusRow((r) => (r + 1) % 15);
+        setFocusRow((r) => (r + 1) % TOTAL_ROWS);
       } else if (ev === 'back' || ev === 'pause') {
         onClose();
       } else if (ev === 'left' || ev === 'right') {
@@ -82,38 +110,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           update('showFps', !settings.showFps);
         } else if (focusRow === 6) {
           update('localNetworkEnabled', !settings.localNetworkEnabled);
-        } else if (focusRow === 7) {
-          update('masterVolume', Math.max(0, Math.min(1, +(settings.masterVolume + dir * 0.05).toFixed(2))));
         } else if (focusRow === 8) {
-          update('ambienceVolume', Math.max(0, Math.min(1, +(settings.ambienceVolume + dir * 0.05).toFixed(2))));
+          update('masterVolume', Math.max(0, Math.min(1, +(settings.masterVolume + dir * 0.05).toFixed(2))));
         } else if (focusRow === 9) {
-          update('mouseSensitivity', Math.max(0.3, Math.min(2.5, +(settings.mouseSensitivity + dir * 0.1).toFixed(1))));
+          update('ambienceVolume', Math.max(0, Math.min(1, +(settings.ambienceVolume + dir * 0.05).toFixed(2))));
         } else if (focusRow === 10) {
-          update('controllerSensitivity', Math.max(0.4, Math.min(3.0, +(settings.controllerSensitivity + dir * 0.1).toFixed(2))));
+          update('mouseSensitivity', Math.max(0.3, Math.min(2.5, +(settings.mouseSensitivity + dir * 0.1).toFixed(1))));
         } else if (focusRow === 11) {
-          update('touchSensitivity', Math.max(0.4, Math.min(2.6, +(settings.touchSensitivity + dir * 0.1).toFixed(2))));
+          update('controllerSensitivity', Math.max(0.4, Math.min(3.0, +(settings.controllerSensitivity + dir * 0.1).toFixed(2))));
         } else if (focusRow === 12) {
-          update('fov', Math.max(65, Math.min(95, settings.fov + dir * 2)));
+          update('touchSensitivity', Math.max(0.4, Math.min(2.6, +(settings.touchSensitivity + dir * 0.1).toFixed(2))));
         } else if (focusRow === 13) {
-          update('brightness', Math.max(0.75, Math.min(1.55, +(settings.brightness + dir * 0.05).toFixed(2))));
+          update('fov', Math.max(65, Math.min(95, settings.fov + dir * 2)));
         } else if (focusRow === 14) {
+          update('brightness', Math.max(0.75, Math.min(1.55, +(settings.brightness + dir * 0.05).toFixed(2))));
+        } else if (focusRow === 15) {
+          toggleAimAssist();
+        } else if (focusRow === 16) {
           update('invertY', !settings.invertY);
+        } else if (focusRow === 17 || focusRow === 18) {
+          setFocusRow(focusRow === 17 ? 18 : 17);
         }
       } else if (ev === 'confirm') {
         if (focusRow === 4) update('shadowsEnabled', !settings.shadowsEnabled);
         else if (focusRow === 5) update('showFps', !settings.showFps);
         else if (focusRow === 6) update('localNetworkEnabled', !settings.localNetworkEnabled);
-        else if (focusRow === 14) update('invertY', !settings.invertY);
+        else if (focusRow === 7) setEditingUsername(true);
+        else if (focusRow === 15) toggleAimAssist();
+        else if (focusRow === 16) update('invertY', !settings.invertY);
+        else if (focusRow === 17) onChange(createInitialSettings());
+        else if (focusRow === 18) onClose();
       }
     });
-  }, [subscribeNav, focusRow, settings, onClose, onChange]);
+  }, [subscribeNav, focusRow, editingUsername, settings, effectiveAimAssist, onClose, onChange]);
 
   const rowCls = (idx: number) =>
     `block p-2 -mx-2 transition-colors ${focusRow === idx ? 'ring-1 ring-sky-400 bg-sky-950/30' : ''}`;
 
   return (
-    <div className="fixed inset-0 z-40 bg-black/82 flex items-center justify-center p-3 sm:p-4">
-      <div className="w-full max-w-lg bg-[#090d14] border border-slate-700 p-4 sm:p-6 font-mono text-slate-100 shadow-2xl max-h-[92vh] overflow-y-auto">
+    <div className="fixed inset-0 z-40 bg-black/82 flex items-center justify-center p-3 sm:p-4 safe-pad">
+      <div
+        ref={scrollRef}
+        className="w-full max-w-lg bg-[#090d14] border border-slate-700 p-4 sm:p-6 font-mono text-slate-100 shadow-2xl max-h-[92dvh] overflow-y-auto"
+      >
         <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-3">
           <div className="flex items-center gap-2 text-sm font-bold tracking-[0.18em]">
             <Settings className="w-4 h-4 text-sky-400" />
@@ -130,7 +169,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <div className="space-y-3 text-xs">
           {/* Graphics Quality Presets */}
-          <div className={rowCls(0)}>
+          <div data-settings-row={0} className={rowCls(0)}>
             <div className="flex justify-between mb-1.5 text-slate-300">
               <span>GRAPHICS PRESET</span>
               <span className="text-sky-300 font-bold uppercase">
@@ -158,7 +197,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          <label className={rowCls(1)}>
+          <label data-settings-row={1} className={rowCls(1)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>RESOLUTION SCALE</span>
               <span className="tabular-nums">{Math.round(settings.resolutionScale * 100)}%</span>
@@ -170,11 +209,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               step={0.05}
               value={settings.resolutionScale}
               onChange={(e) => update('resolutionScale', Number(e.target.value))}
-              className="w-full accent-sky-400"
+              className="w-full h-7 cursor-pointer accent-sky-400"
             />
           </label>
 
-          <label className={rowCls(2)}>
+          <label data-settings-row={2} className={rowCls(2)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>RENDER / FOG DISTANCE</span>
               <span className="tabular-nums">{settings.renderDistance}m</span>
@@ -186,11 +225,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               step={5}
               value={settings.renderDistance}
               onChange={(e) => update('renderDistance', Number(e.target.value))}
-              className="w-full accent-sky-400"
+              className="w-full h-7 cursor-pointer accent-sky-400"
             />
           </label>
 
-          <div className={rowCls(3)}>
+          <div data-settings-row={3} className={rowCls(3)}>
             <div className="flex justify-between mb-1.5 text-slate-300">
               <span>LIGHTING &amp; SPARK EFFECTS</span>
               <span className="text-sky-300 font-bold">
@@ -216,7 +255,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <div className="grid grid-cols-2 gap-2">
-            <label className={`flex items-center justify-between cursor-pointer border border-slate-800 px-3 py-2 ${focusRow === 4 ? 'ring-1 ring-sky-400' : ''}`}>
+            <label
+              data-settings-row={4}
+              className={`flex items-center justify-between cursor-pointer border border-slate-800 px-3 py-2.5 ${focusRow === 4 ? 'ring-1 ring-sky-400 bg-sky-950/25' : ''}`}
+            >
               <span className="text-slate-300">DYNAMIC SHADOWS</span>
               <input
                 type="checkbox"
@@ -226,7 +268,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </label>
 
-            <label className={`flex items-center justify-between cursor-pointer border border-slate-800 px-3 py-2 ${focusRow === 5 ? 'ring-1 ring-sky-400' : ''}`}>
+            <label
+              data-settings-row={5}
+              className={`flex items-center justify-between cursor-pointer border border-slate-800 px-3 py-2.5 ${focusRow === 5 ? 'ring-1 ring-sky-400 bg-sky-950/25' : ''}`}
+            >
               <span className="text-slate-300">SHOW LIVE FPS</span>
               <input
                 type="checkbox"
@@ -237,8 +282,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
           </div>
 
-          <div className={`border border-slate-800 p-2.5 space-y-2 ${focusRow === 6 ? 'ring-1 ring-sky-400' : ''}`}>
-            <label className="flex items-center justify-between cursor-pointer">
+          <div className="border border-slate-800 p-2.5 space-y-2">
+            <label
+              data-settings-row={6}
+              className={`flex items-center justify-between cursor-pointer p-1 -m-1 ${focusRow === 6 ? 'ring-1 ring-sky-400 bg-sky-950/25' : ''}`}
+            >
               <span className="text-slate-200 font-bold">LOCAL NETWORK MULTIPLAYER</span>
               <input
                 type="checkbox"
@@ -247,19 +295,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="w-4 h-4 accent-emerald-400"
               />
             </label>
-            <div className="flex items-center justify-between gap-2">
+            <div
+              data-settings-row={7}
+              className={`flex items-center justify-between gap-2 p-1 -m-1 ${focusRow === 7 ? 'ring-1 ring-sky-400 bg-sky-950/25' : ''}`}
+            >
               <span className="text-slate-400 shrink-0">CREW USERNAME</span>
-              <input
-                type="text"
-                maxLength={18}
-                value={settings.username}
-                onChange={(e) => update('username', e.target.value.slice(0, 18))}
-                className="w-44 bg-[#0d131d] border border-slate-700 focus:border-sky-400 outline-none px-2 py-1 text-slate-100"
-              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  maxLength={18}
+                  value={settings.username}
+                  onChange={(e) => update('username', e.target.value.slice(0, 18))}
+                  className="w-36 sm:w-44 bg-[#0d131d] border border-slate-700 focus:border-sky-400 outline-none px-2 py-1 text-slate-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => setEditingUsername(true)}
+                  className={`px-2 py-1 border text-[10px] font-bold cursor-pointer ${
+                    focusRow === 7
+                      ? 'border-sky-400 bg-sky-700/40 text-white'
+                      : 'border-slate-700 bg-[#121a26] text-slate-300'
+                  }`}
+                >
+                  EDIT
+                </button>
+              </div>
             </div>
           </div>
 
-          <label className={rowCls(7)}>
+          <label data-settings-row={8} className={rowCls(8)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>MASTER VOLUME</span>
               <span className="tabular-nums">{Math.round(settings.masterVolume * 100)}%</span>
@@ -271,11 +335,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               step={0.05}
               value={settings.masterVolume}
               onChange={(e) => update('masterVolume', Number(e.target.value))}
-              className="w-full accent-sky-400"
+              className="w-full h-7 cursor-pointer accent-sky-400"
             />
           </label>
 
-          <label className={rowCls(8)}>
+          <label data-settings-row={9} className={rowCls(9)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>HORROR AMBIENCE</span>
               <span className="tabular-nums">{Math.round(settings.ambienceVolume * 100)}%</span>
@@ -287,11 +351,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               step={0.05}
               value={settings.ambienceVolume}
               onChange={(e) => update('ambienceVolume', Number(e.target.value))}
-              className="w-full accent-sky-400"
+              className="w-full h-7 cursor-pointer accent-sky-400"
             />
           </label>
 
-          <label className={rowCls(9)}>
+          <label data-settings-row={10} className={rowCls(10)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>MOUSE SENSITIVITY</span>
               <span className="tabular-nums">{settings.mouseSensitivity.toFixed(1)}x</span>
@@ -303,11 +367,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               step={0.1}
               value={settings.mouseSensitivity}
               onChange={(e) => update('mouseSensitivity', Number(e.target.value))}
-              className="w-full accent-sky-400"
+              className="w-full h-7 cursor-pointer accent-sky-400"
             />
           </label>
 
-          <label className={rowCls(10)}>
+          <label data-settings-row={11} className={rowCls(11)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>CONTROLLER LOOK SENSITIVITY</span>
               <span className="tabular-nums">{settings.controllerSensitivity.toFixed(2)}x</span>
@@ -319,11 +383,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               step={0.05}
               value={settings.controllerSensitivity}
               onChange={(e) => update('controllerSensitivity', Number(e.target.value))}
-              className="w-full accent-sky-400"
+              className="w-full h-7 cursor-pointer accent-sky-400"
             />
           </label>
 
-          <label className={rowCls(11)}>
+          <label data-settings-row={12} className={rowCls(12)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>TOUCH SWIPE SENSITIVITY</span>
               <span className="tabular-nums">{settings.touchSensitivity.toFixed(2)}x</span>
@@ -335,11 +399,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               step={0.05}
               value={settings.touchSensitivity}
               onChange={(e) => update('touchSensitivity', Number(e.target.value))}
-              className="w-full accent-sky-400"
+              className="w-full h-7 cursor-pointer accent-sky-400"
             />
           </label>
 
-          <label className={rowCls(12)}>
+          <label data-settings-row={13} className={rowCls(13)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>FIELD OF VIEW</span>
               <span className="tabular-nums">{settings.fov}°</span>
@@ -351,11 +415,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               step={1}
               value={settings.fov}
               onChange={(e) => update('fov', Number(e.target.value))}
-              className="w-full accent-sky-400"
+              className="w-full h-7 cursor-pointer accent-sky-400"
             />
           </label>
 
-          <label className={rowCls(13)}>
+          <label data-settings-row={14} className={rowCls(14)}>
             <div className="flex justify-between mb-1 text-slate-300">
               <span>BRIGHTNESS / EXPOSURE</span>
               <span className="tabular-nums">{settings.brightness.toFixed(2)}</span>
@@ -367,11 +431,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               step={0.05}
               value={settings.brightness}
               onChange={(e) => update('brightness', Number(e.target.value))}
-              className="w-full accent-sky-400"
+              className="w-full h-7 cursor-pointer accent-sky-400"
             />
           </label>
 
-          <label className={`flex items-center justify-between pt-1 cursor-pointer ${rowCls(14)}`}>
+          <label
+            data-settings-row={15}
+            className={`flex items-center justify-between gap-3 border border-slate-800 px-3 py-2.5 cursor-pointer ${
+              focusRow === 15 ? 'ring-1 ring-sky-400 bg-sky-950/25' : ''
+            }`}
+          >
+            <div>
+              <div className="text-slate-200 font-bold">AIM ASSIST</div>
+              <div className="text-[10px] text-slate-400">
+                Lowers look sensitivity near targets · Auto-ON for Controller &amp; Mobile
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={effectiveAimAssist}
+              onChange={(e) => toggleAimAssist(e.target.checked)}
+              className="w-4 h-4 accent-sky-400 shrink-0"
+            />
+          </label>
+
+          <label data-settings-row={16} className={`flex items-center justify-between pt-1 cursor-pointer ${rowCls(16)}`}>
             <span className="text-slate-300">INVERT LOOK Y-AXIS</span>
             <input
               type="checkbox"
@@ -385,20 +469,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex gap-2.5 mt-4">
           <button
             type="button"
+            data-settings-row={17}
             onClick={() => onChange(createInitialSettings())}
-            className="flex-1 min-h-[44px] py-2 border border-slate-700 text-slate-300 hover:text-white text-xs cursor-pointer"
+            className={`flex-1 min-h-[44px] py-2 border border-slate-700 text-slate-300 hover:text-white text-xs cursor-pointer ${
+              focusRow === 17 ? 'ring-2 ring-sky-400 bg-sky-950/40' : ''
+            }`}
           >
             RESET DEFAULTS
           </button>
           <button
             type="button"
+            data-settings-row={18}
             onClick={onClose}
-            className="flex-1 min-h-[44px] py-2 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer"
+            className={`flex-1 min-h-[44px] py-2 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer ${
+              focusRow === 18 ? 'ring-2 ring-white' : ''
+            }`}
           >
             DONE
           </button>
         </div>
       </div>
+
+      {editingUsername && (
+        <ControllerTextPad
+          label="EDIT CREW USERNAME"
+          initialValue={settings.username}
+          maxLength={18}
+          onApply={(next) => {
+            const cleaned = next.trim().slice(0, 18);
+            if (cleaned) update('username', cleaned);
+          }}
+          onClose={() => setEditingUsername(false)}
+          subscribeNav={subscribeNav}
+        />
+      )}
     </div>
   );
 };
@@ -419,6 +523,20 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
   subscribeNav,
 }) => {
   const [rebindingKey, setRebindingKey] = useState<keyof KeyboardKeybinds | null>(null);
+  const [focusIdx, setFocusIdx] = useState(9); // 0..8: rebind rows, 9: CLOSE
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const rebindRows: { key: keyof KeyboardKeybinds; label: string }[] = [
+    { key: 'interact', label: 'Interact / Station / Revive' },
+    { key: 'reload', label: 'Reload Weapon' },
+    { key: 'flashlight', label: 'Toggle Flashlight' },
+    { key: 'jump', label: 'Jump' },
+    { key: 'cycleWeapon', label: 'Switch Weapon (Pistol/Rifle/SMG)' },
+    { key: 'cycleSlot', label: 'Cycle Inventory Slot (1-3 / Wheel)' },
+    { key: 'useItem', label: 'Use Selected Slot Item' },
+    { key: 'swapSlot', label: 'Swap Item to Next Slot (Shift+1-3)' },
+    { key: 'dropItem', label: 'Drop Active Item (Torch/Heal/Key)' },
+  ];
 
   useEffect(() => {
     if (!rebindingKey) return;
@@ -438,32 +556,46 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
   }, [rebindingKey, settings, onChangeSettings]);
 
   useEffect(() => {
+    const el = scrollRef.current?.querySelector(`[data-controls-row="${focusIdx}"]`);
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [focusIdx]);
+
+  useEffect(() => {
+    const total = rebindRows.length + 1;
     return subscribeNav((ev) => {
-      if (rebindingKey) return;
-      if (ev === 'back' || ev === 'confirm' || ev === 'pause') {
+      if (rebindingKey) {
+        if (ev === 'back' || ev === 'pause') {
+          setRebindingKey(null);
+        }
+        return;
+      }
+      if (ev === 'up' || ev === 'left') {
+        setFocusIdx((i) => (i + total - 1) % total);
+      } else if (ev === 'down' || ev === 'right') {
+        setFocusIdx((i) => (i + 1) % total);
+      } else if (ev === 'back' || ev === 'pause') {
         onClose();
+      } else if (ev === 'confirm') {
+        if (focusIdx < rebindRows.length) {
+          setRebindingKey(rebindRows[focusIdx].key);
+        } else {
+          onClose();
+        }
       }
     });
-  }, [subscribeNav, onClose, rebindingKey]);
+  }, [subscribeNav, onClose, rebindingKey, focusIdx, rebindRows.length]);
 
   const kbHints = getControlHintsForDevice('keyboard_mouse', settings.keybinds);
   const padHints = getControlHintsForDevice('gamepad', settings.keybinds);
 
-  const rebindRows: { key: keyof KeyboardKeybinds; label: string }[] = [
-    { key: 'interact', label: 'Interact / Station / Revive' },
-    { key: 'reload', label: 'Reload Weapon' },
-    { key: 'flashlight', label: 'Toggle Flashlight' },
-    { key: 'jump', label: 'Jump' },
-    { key: 'cycleWeapon', label: 'Switch Weapon (Pistol/Rifle/SMG)' },
-    { key: 'cycleSlot', label: 'Cycle Inventory Slot (1-3 / Wheel)' },
-    { key: 'useItem', label: 'Use Selected Slot Item' },
-    { key: 'swapSlot', label: 'Swap Item to Next Slot (Shift+1-3)' },
-    { key: 'dropItem', label: 'Drop Active Item (Torch/Heal/Key)' },
-  ];
-
   return (
-    <div className="fixed inset-0 z-40 bg-black/82 flex items-center justify-center p-3 sm:p-4">
-      <div className="w-full max-w-4xl bg-[#090d14] border border-slate-700 p-4 sm:p-6 font-mono text-slate-100 shadow-2xl max-h-[92vh] overflow-y-auto">
+    <div className="fixed inset-0 z-40 bg-black/82 flex items-center justify-center p-3 sm:p-4 safe-pad">
+      <div
+        ref={scrollRef}
+        className="w-full max-w-4xl bg-[#090d14] border border-slate-700 p-4 sm:p-6 font-mono text-slate-100 shadow-2xl max-h-[92dvh] overflow-y-auto"
+      >
         <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-3">
           <div className="flex items-center gap-2 text-sm font-bold tracking-[0.18em]">
             <Keyboard className="w-4 h-4 text-sky-400" />
@@ -511,16 +643,22 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
             <div className="flex justify-between"><span className="text-slate-400">Look / Camera</span><span>{kbHints.look}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Use Active Item / Aim</span><span>LMB / RMB</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Direct Select Slot</span><span>1 – 3</span></div>
-            {rebindRows.map((row) => (
+            {rebindRows.map((row, idx) => (
               <div key={row.key} className="flex items-center justify-between gap-2">
                 <span className="text-slate-400 truncate">{row.label}</span>
                 <button
                   type="button"
-                  onClick={() => setRebindingKey(row.key)}
+                  data-controls-row={idx}
+                  onClick={() => {
+                    setFocusIdx(idx);
+                    setRebindingKey(row.key);
+                  }}
                   className={`px-2 py-0.5 border text-[11px] shrink-0 cursor-pointer ${
                     rebindingKey === row.key
-                      ? 'border-amber-400 bg-amber-950/60 text-amber-200'
-                      : 'border-slate-700 bg-[#121a26] hover:border-sky-400 text-slate-200'
+                      ? 'border-amber-400 bg-amber-950/60 text-amber-200 ring-2 ring-amber-300'
+                      : focusIdx === idx
+                        ? 'border-sky-400 bg-sky-900/40 text-white ring-2 ring-sky-400'
+                        : 'border-slate-700 bg-[#121a26] hover:border-sky-400 text-slate-200'
                   }`}
                 >
                   {rebindingKey === row.key
@@ -529,7 +667,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
                 </button>
               </div>
             ))}
-            <div className="flex justify-between"><span className="text-slate-400">Mission Minimap</span><span>M / Tab</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Ship Minimap</span><span>Always On HUD</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Pause Menu</span><span>ESC</span></div>
           </div>
 
@@ -550,7 +688,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
             <div className="flex justify-between"><span className="text-slate-400">Use Active Slot</span><span>{padHints.useItem}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Select Slot (1–3)</span><span>{padHints.slot}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Swap / Drop Item</span><span>{padHints.swapSlot} / {padHints.dropItem}</span></div>
-            <div className="flex justify-between"><span className="text-slate-400">Mission Minimap</span><span>L3 (Stick Click)</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Ship Minimap</span><span>Always On HUD</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Pause Menu</span><span>{padHints.pause}</span></div>
           </div>
 
@@ -558,7 +696,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
           <div className="bg-[#0d131c] border border-slate-800 p-4 space-y-2">
             <div className="flex items-center gap-2 font-bold text-amber-300 tracking-widest mb-2">
               <Smartphone className="w-4 h-4" />
-              MOBILE PORTRAIT TOUCH
+              MOBILE TOUCHSCREEN
             </div>
             <div className="flex justify-between"><span className="text-slate-400">Move Character</span><span>Left Virtual Stick</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Look / Turn POV</span><span>Swipe Right Area</span></div>
@@ -568,7 +706,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
             <div className="flex justify-between"><span className="text-slate-400">Aim / Jump / Wpn</span><span>Upper Right Pads</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Select Slot (1–3)</span><span>Tap Bottom Bar</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Swap / Drop</span><span>Bottom Bar Buttons</span></div>
-            <div className="flex justify-between"><span className="text-slate-400">Mission Minimap</span><span>Tap Top-Right MAP</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Ship Minimap</span><span>Always On HUD</span></div>
             <div className="text-[10px] text-slate-400 pt-2 border-t border-slate-800 leading-relaxed">
               Touch HUD appears automatically on touch input and hides automatically if you use a Keyboard, Mouse, or Controller.
             </div>
@@ -577,10 +715,13 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({
 
         <button
           type="button"
+          data-controls-row={9}
           onClick={onClose}
-          className="mt-5 w-full min-h-[44px] py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs tracking-widest ring-2 ring-sky-400 cursor-pointer"
+          className={`mt-5 w-full min-h-[44px] py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs tracking-widest cursor-pointer ${
+            focusIdx === 9 ? 'ring-2 ring-white' : 'border border-sky-400'
+          }`}
         >
-          CLOSE (A / B / ESC)
+          {rebindingKey ? 'PRESS ANY KEY (B / ESC TO CANCEL)' : 'CLOSE (A / B / ESC)'}
         </button>
       </div>
     </div>
@@ -783,10 +924,16 @@ export const EndScreen: React.FC<EndScreenProps> = ({
   onMenu,
   subscribeNav,
 }) => {
-  const [focusIdx, setFocusIdx] = useState(0);
+  const [focusIdx, setFocusIdx] = useState(hud.isLanMatch ? 1 : 0);
 
   useEffect(() => {
     return subscribeNav((ev) => {
+      if (hud.isLanMatch) {
+        if (ev === 'confirm' || ev === 'back') {
+          onMenu();
+        }
+        return;
+      }
       if (ev === 'left' || ev === 'right' || ev === 'up' || ev === 'down') {
         setFocusIdx((i) => (i === 0 ? 1 : 0));
       } else if (ev === 'confirm') {
@@ -796,7 +943,7 @@ export const EndScreen: React.FC<EndScreenProps> = ({
         onMenu();
       }
     });
-  }, [subscribeNav, focusIdx, onRetry, onMenu]);
+  }, [subscribeNav, focusIdx, hud.isLanMatch, onRetry, onMenu]);
 
   // Separate Escaped (ranked 1st, 2nd, 3rd, Last) vs Failed (downed / unextracted)
   const escapedPlayers = [...hud.players]
