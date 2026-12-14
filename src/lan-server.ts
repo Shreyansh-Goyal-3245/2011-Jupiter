@@ -434,6 +434,7 @@ export class LanServer {
       };
       this.rooms.set(roomId, room);
       client.roomId = roomId;
+      await this.persistState();
       this.broadcastLobbyState();
       return;
     }
@@ -506,6 +507,7 @@ export class LanServer {
               room.hostId = client.id;
             }
             client.roomId = room.id;
+            await this.persistState();
             this.broadcastLobbyState();
             this.sendJson(ws, {
               type: 'match_rejoin',
@@ -543,12 +545,14 @@ export class LanServer {
         }
       }
       client.roomId = room.id;
+      await this.persistState();
       this.broadcastLobbyState();
       return;
     }
 
     if (type === 'leave_room') {
       this.removeMemberFromRoom(client.id);
+      await this.persistState();
       this.broadcastLobbyState();
       return;
     }
@@ -562,6 +566,7 @@ export class LanServer {
       if (!nextHost || nextHost.id === room.hostId) return;
       room.hostId = nextHost.id;
       nextHost.ready = false;
+      await this.persistState();
       this.broadcastLobbyState();
       return;
     }
@@ -589,6 +594,7 @@ export class LanServer {
       const targetWs = this.clientToWs.get(targetId);
       if (targetWs) {
         this.removeMemberFromRoom(targetId);
+        await this.persistState();
         this.sendJson(targetWs, {
           type: 'kicked',
           roomName: room.name,
@@ -680,6 +686,7 @@ export class LanServer {
         });
       }
 
+      await this.persistState();
       const roomDto = serializeRoom(room, this.onlineSaves);
       for (const member of room.players) {
         const target = this.clients.get(member.id);
@@ -708,6 +715,7 @@ export class LanServer {
       room.players.forEach((p) => {
         p.ready = false;
       });
+      await this.persistState();
       this.broadcastLobbyState();
       return;
     }
@@ -835,6 +843,7 @@ export class LanServer {
           targetRoom.hostId = client.id;
         }
         client.roomId = targetRoom.id;
+        await this.persistState();
         this.broadcastLobbyState();
         this.broadcastSavedSessions();
         if (targetRoom.status === 'playing') {
@@ -872,6 +881,7 @@ export class LanServer {
       };
       this.rooms.set(roomId, targetRoom);
       client.roomId = roomId;
+      await this.persistState();
       this.broadcastLobbyState();
       this.broadcastSavedSessions();
       return;
