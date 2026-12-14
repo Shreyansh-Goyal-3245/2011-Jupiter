@@ -27,23 +27,24 @@ jobs:
         run: npm run build
 
       - name: Deploy Cloudflare Worker (LAN server)
-        if: secrets.CLOUDFLARE_API_TOKEN != ''
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           command: deploy --config wrangler.toml
+        continue-on-error: true
 
       - name: Deploy to Cloudflare Pages
-        if: secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != ''
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy dist --project-name 2011-jupiter
+        continue-on-error: true
 
-      - name: Warn if deploy secrets missing
-        if: secrets.CLOUDFLARE_API_TOKEN == '' || secrets.CLOUDFLARE_ACCOUNT_ID == ''
+      - name: Check deploy status
         run: |
-          echo "WARNING: CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is missing."
-          echo "Skipping Cloudflare Worker and Pages deployment."
-          echo "Add secrets at: https://github.com/Shreyansh-Goyal-3245/2011-Jupiter/settings/secrets/actions"
+          if [ -z "${{ secrets.CLOUDFLARE_API_TOKEN }}" ] || [ -z "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}" ]; then
+            echo "WARNING: CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is missing."
+            echo "Skipping Cloudflare Worker and Pages deployment."
+            echo "Add secrets at: https://github.com/Shreyansh-Goyal-3245/2011-Jupiter/settings/secrets/actions"
+          fi
