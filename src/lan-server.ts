@@ -65,7 +65,6 @@ interface ClientRecord {
   roomId: string | null;
   connected: boolean;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
-  socket: WebSocket | null;
 }
 
 const RECONNECT_GRACE_MS = 30_000;
@@ -322,7 +321,6 @@ export class LanServer {
             // ignore old socket close failure
           }
         }
-        record.socket = ws as any;
         record.username = username;
         record.connected = true;
       } else {
@@ -332,7 +330,6 @@ export class LanServer {
           roomId: null,
           connected: true,
           disconnectTimer: null,
-          socket: ws as any,
         };
         this.clients.set(requestedId, record);
       }
@@ -909,6 +906,7 @@ export class LanServer {
         const targetWs = this.clientToWs.get(targetClientId);
         if (targetWs) {
           this.removeMemberFromRoom(targetClientId);
+          await this.persistState();
           this.sendJson(targetWs, {
             type: 'kicked',
             roomName: activeRoom.name,
@@ -948,12 +946,12 @@ export class LanServer {
         return;
       }
       this.onlineSaves.delete(saveId);
-      await this.persistState();
       for (const r of this.rooms.values()) {
         if (r.savedSessionId === saveId) {
           r.savedSessionId = null;
         }
       }
+      await this.persistState();
       this.broadcastSavedSessions();
       this.broadcastLobbyState();
       return;
@@ -1036,6 +1034,12 @@ export class LanServer {
     const client = this.clients.get(clientId);
     if (!client) return;
 
+    // Stale socket: a reconnect `hello` superseded this ws (clientToWs now
+    // points at the new socket). Ignore so we don't mark the client
+    // disconnected or delete the new socket's mapping.
+    this.wsToClientId.delete(ws);
+    if (this.clientToWs.get(clientId) !== ws) return;
+
     client.connected = false;
 
     if (client.roomId) {
@@ -1049,15 +1053,16 @@ export class LanServer {
       }
     }
 
-    this.wsToClientId.delete(ws);
     this.clientToWs.delete(clientId);
+    await this.persistState();
     this.broadcastLobbyState();
 
     if (client.disconnectTimer) clearTimeout(client.disconnectTimer);
-    client.disconnectTimer = setTimeout(() => {
+    client.disconnectTimer = setTimeout(async () => {
       if (!client.connected) {
         this.removeMemberFromRoom(client.id);
         this.clients.delete(clientId);
+        await this.persistState();
         this.broadcastLobbyState();
       }
     }, RECONNECT_GRACE_MS);
