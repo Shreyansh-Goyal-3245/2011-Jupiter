@@ -7,7 +7,10 @@ import {
   Play,
   RotateCw,
   Settings,
+  ShieldAlert,
+  ShieldCheck,
   Smartphone,
+  Star,
   Users,
   Wifi,
   WifiOff,
@@ -36,6 +39,10 @@ interface MainMenuProps {
   offlineSaveCount: number;
   onlineSaveCount: number;
   menuNotice: string | null;
+  accountMode: 'guest' | 'jupiter' | 'planet_games';
+  pgUsernameKey: string | null;
+  pgUsername: string | null;
+  accountStatusMsg: string | null;
   onSelectPlayerCount: (count: PlayerCount) => void;
   onRemoveSlot: (slotIndex: number) => void;
   onJoinPrimaryInput: (mode: 'keyboard_mouse' | 'touch') => void;
@@ -46,6 +53,11 @@ interface MainMenuProps {
   onOpenControls: () => void;
   onToggleLocalNetwork: () => void;
   onOpenLanLobby: () => void;
+  onOpenAccountModal: () => void;
+  onVerifyPgToken: (token: string) => Promise<{ usernameKey: string; username: string; displayName?: string | null } | null>;
+  onLinkPlanetGamesAccount: (usernameKey: string, username: string, displayName?: string | null) => Promise<void>;
+  onCreateJupiterAccount: (username: string) => Promise<void>;
+  onDisconnectAccount: () => void;
 }
 
 function formatTime(sec: number): string {
@@ -69,6 +81,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   offlineSaveCount,
   onlineSaveCount,
   menuNotice,
+  accountMode,
+  pgUsernameKey,
+  pgUsername,
   onSelectPlayerCount,
   onRemoveSlot,
   onJoinPrimaryInput,
@@ -79,6 +94,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onOpenControls,
   onToggleLocalNetwork,
   onOpenLanLobby,
+  onOpenAccountModal,
 }) => {
   const counts: PlayerCount[] = [1, 2, 3, 4];
   const isTouch = activeInputMode === 'touch';
@@ -99,19 +115,48 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       {/* Top header */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono tracking-[0.2em] text-slate-400 shrink-0">
         <span>USCSS JUPITER-2011 // DECK-04 (11 SECTORS)</span>
-        <span className="flex items-center gap-1.5 text-sky-300">
-          {isTouch ? (
-            <>
-              <Smartphone className="w-3.5 h-3.5" />
-              {isPortrait ? 'MOBILE PORTRAIT' : 'TOUCH MODE'}
-            </>
-          ) : (
-            <>
-              <Monitor className="w-3.5 h-3.5" />
-              DESKTOP / SPLIT-SCREEN
-            </>
-          )}
-        </span>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onOpenAccountModal}
+            className={`pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 border text-[10px] font-bold tracking-[0.14em] cursor-pointer transition-colors ${
+              accountMode === 'planet_games'
+                ? 'bg-sky-950/75 border-sky-500/75 text-sky-200 hover:bg-sky-900/80'
+                : accountMode === 'jupiter'
+                  ? 'bg-emerald-950/75 border-emerald-500/75 text-emerald-200 hover:bg-emerald-900/80'
+                  : 'bg-[#0b1018]/90 border-slate-700 text-amber-300 hover:border-amber-500/70'
+            }`}
+            title={pgUsernameKey ? `Planet Games key: ${pgUsernameKey}` : 'Open account settings'}
+          >
+            {accountMode === 'planet_games' ? (
+              <Star className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            ) : accountMode === 'jupiter' ? (
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : (
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            )}
+            <span>
+              {accountMode === 'planet_games'
+                ? `PG: ${pgUsername || pgUsernameKey || 'LINKED'}`
+                : accountMode === 'jupiter'
+                  ? `JUPITER: ${pgUsername || 'ACCOUNT'}`
+                  : 'GUEST'}
+            </span>
+          </button>
+          <span className="flex items-center gap-1.5 text-sky-300">
+            {isTouch ? (
+              <>
+                <Smartphone className="w-3.5 h-3.5" />
+                {isPortrait ? 'MOBILE PORTRAIT' : 'TOUCH MODE'}
+              </>
+            ) : (
+              <>
+                <Monitor className="w-3.5 h-3.5" />
+                DESKTOP / SPLIT-SCREEN
+              </>
+            )}
+          </span>
+        </div>
       </div>
 
       {/* Main Layout: Left Menu + Crew Join Panel */}

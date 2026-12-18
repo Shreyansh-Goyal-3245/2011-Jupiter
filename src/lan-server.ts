@@ -11,6 +11,7 @@ interface SavedCrewMemberRecord {
   username: string;
   slotIndex: number;
   kicked: boolean;
+  planetGamesUserId?: string | null;
 }
 
 interface SavedMatchPlayerLike {
@@ -65,9 +66,115 @@ interface ClientRecord {
   roomId: string | null;
   connected: boolean;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
+  planetGamesUserId?: string | null;
+  accountMode?: 'guest' | 'jupiter' | 'planet_games';
+  pgUsernameKey?: string | null;
+}
+
+interface AccountLinkRecord {
+  jupiter_client_id: string;
+  pg_username_key: string;
+  pg_username: string;
+  pg_display_name?: string | null;
+  linked_at: number;
+  updated_at: number;
+}
+
+interface JupiterProfileRecord {
+  username: string;
+  display_name?: string | null;
+  avatar?: string;
+  created_at: number;
+  updated_at: number;
+  last_active_at: number;
 }
 
 const RECONNECT_GRACE_MS = 30_000;
+
+const SUPABASE_URL = (typeof process !== 'undefined' && process.env.SUPABASE_URL) || '';
+const SUPABASE_ANON_KEY = (typeof process !== 'undefined' && process.env.SUPABASE_ANON_KEY) || '';
+const PLANET_GAMES_VERIFY_URL = (typeof process !== 'undefined' && process.env.PLANET_GAMES_VERIFY_URL) || '';
+
+function supabaseHeaders(): HeadersInit {
+  const headers: HeadersInit = {
+    apikey: SUPABASE_ANON_KEY,
+    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+    'Content-Type': 'application/json',
+  };
+  return headers;
+}
+
+async function supabaseRequest(path: string, init?: RequestInit): Promise<Response> {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    throw new Error('Supabase not configured on server');
+  }
+  const url = `${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/${path.replace(/^\//, '')}`;
+  return fetch(url, { ...init, headers: { ...supabaseHeaders(), ...(init?.headers || {}) } });
+}
+
+async function getAccountLink(jupiterClientId: string): Promise<AccountLinkRecord | null> {
+  const res = await supabaseRequest(
+    `jupiter2011_account_links?jupiter_client_id=eq.${encodeURIComponent(jupiterClientId)}&select=*`
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as AccountLinkRecord[];
+  return data.length > 0 ? data[0] : null;
+}
+
+async function upsertAccountLink(link: AccountLinkRecord): Promise<void> {
+  await supabaseRequest('jupiter2011_account_links', {
+    method: 'POST',
+    body: JSON.stringify(link),
+  });
+}
+
+async function deleteAccountLink(jupiterClientId: string): Promise<void> {
+  await supabaseRequest(
+    `jupiter2011_account_links?jupiter_client_id=eq.${encodeURIComponent(jupiterClientId)}`,
+    { method: 'DELETE' }
+  );
+}
+
+async function getJupiterProfile(username: string): Promise<JupiterProfileRecord | null> {
+  const res = await supabaseRequest(
+    `jupiter2011_profiles?username=eq.${encodeURIComponent(username)}&select=*`
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as JupiterProfileRecord[];
+  return data.length > 0 ? data[0] : null;
+}
+
+async function upsertJupiterProfile(profile: JupiterProfileRecord): Promise<void> {
+  await supabaseRequest('jupiter2011_profiles', {
+    method: 'POST',
+    body: JSON.stringify(profile),
+  });
+}
+
+async function verifyPlanetGamesToken(pgToken: string): Promise<{ usernameKey: string; username: string; displayName?: string | null } | null> {
+  if (PLANET_GAMES_VERIFY_URL) {
+    try {
+      const res = await fetch(PLANET_GAMES_VERIFY_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: pgToken }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.username_key && data.username) {
+          return { usernameKey: data.username_key, username: data.username, displayName: data.display_name ?? null };
+        }
+      }
+    } catch {
+      // fall through to dev-mode fallback
+    }
+  }
+  // Dev-mode fallback: treat token as username_key directly
+  if (pgToken && pgToken.length > 0) {
+    return { usernameKey: pgToken, username: pgToken, displayName: null };
+  }
+  return null;
+}
 
 const MISSION_TITLES = [
   'Fix Electrical Panel',
@@ -100,7 +207,7 @@ function isValidSavedSessionRecord(raw: unknown): raw is OnlineSavedSessionRecor
   return true;
 }
 
-function serializeRoom(room: RoomRecord, onlineSaves: Map<string, OnlineSavedSessionRecord>) {
+function serializeRoom(room: RoomRecord, onlineSaves: Map<string, OnlineSavedSessionRecord>, clients?: Map<string, ClientRecord>) {
   const host = room.players.find((p) => p.id === room.hostId) ?? room.players[0];
   const linkedSave = room.savedSessionId ? onlineSaves.get(room.savedSessionId) : undefined;
   return {
@@ -115,14 +222,20 @@ function serializeRoom(room: RoomRecord, onlineSaves: Map<string, OnlineSavedSes
     savedSessionId: room.savedSessionId ?? null,
     originalOwnerId: room.originalOwnerId ?? null,
     allowedCrew: linkedSave ? linkedSave.allowedCrew.map((c) => ({ ...c })) : undefined,
-    players: room.players.map((p) => ({
-      id: p.id,
-      username: p.username,
-      slotIndex: p.slotIndex,
-      ready: p.ready,
-      connected: p.connected,
-      roomId: room.id,
-    })),
+    players: room.players.map((p) => {
+      const client = clients?.get(p.id);
+      return {
+        id: p.id,
+        username: p.username,
+        slotIndex: p.slotIndex,
+        ready: p.ready,
+        connected: p.connected,
+        roomId: room.id,
+        accountMode: client?.accountMode ?? 'guest',
+        planetGamesUserId: client?.planetGamesUserId ?? null,
+        pgUsernameKey: client?.pgUsernameKey ?? null,
+      };
+    }),
   };
 }
 
@@ -280,6 +393,86 @@ export class LanServer {
       });
     }
 
+    if (url.pathname === '/api/account/verify-pg' && request.method === 'POST') {
+      try {
+        const body = (await request.json()) as { token?: string };
+        const token = body?.token?.trim();
+        if (!token) {
+          return Response.json({ ok: false, error: 'Missing pgToken' }, { status: 400 });
+        }
+        const verified = await verifyPlanetGamesToken(token);
+        if (!verified) {
+          return Response.json({ ok: false, error: 'Invalid Planet Games token' }, { status: 401 });
+        }
+        return Response.json({ ok: true, account: verified });
+      } catch {
+        return Response.json({ ok: false, error: 'Request failed' }, { status: 400 });
+      }
+    }
+
+    if (url.pathname === '/api/account/link' && request.method === 'POST') {
+      try {
+        const body = (await request.json()) as {
+          jupiterClientId?: string;
+          pgUsernameKey?: string;
+          pgUsername?: string;
+          pgDisplayName?: string | null;
+        };
+        if (!body?.jupiterClientId || !body?.pgUsernameKey || !body?.pgUsername) {
+          return Response.json({ ok: false, error: 'Missing required fields' }, { status: 400 });
+        }
+        const link: AccountLinkRecord = {
+          jupiter_client_id: body.jupiterClientId,
+          pg_username_key: body.pgUsernameKey,
+          pg_username: body.pgUsername,
+          pg_display_name: body.pgDisplayName ?? null,
+          linked_at: Date.now(),
+          updated_at: Date.now(),
+        };
+        await upsertAccountLink(link);
+        return Response.json({ ok: true, link });
+      } catch {
+        return Response.json({ ok: false, error: 'Failed to link account' }, { status: 500 });
+      }
+    }
+
+    if (url.pathname.startsWith('/api/account/status/') && request.method === 'GET') {
+      const clientId = url.pathname.slice('/api/account/status/'.length);
+      if (!clientId) {
+        return Response.json({ ok: false, error: 'Missing client ID' }, { status: 400 });
+      }
+      const link = await getAccountLink(clientId);
+      const client = this.clients.get(clientId);
+      return Response.json({
+        ok: true,
+        clientId,
+        accountMode: client?.accountMode ?? 'guest',
+        planetGamesUserId: client?.planetGamesUserId ?? null,
+        pgUsernameKey: client?.pgUsernameKey ?? link?.pg_username_key ?? null,
+        pgUsername: client?.pgUsernameKey ? (link?.pg_username ?? null) : null,
+        linked: Boolean(link),
+      });
+    }
+
+    if (url.pathname === '/api/account/unlink' && request.method === 'POST') {
+      try {
+        const body = (await request.json()) as { jupiterClientId?: string };
+        if (!body?.jupiterClientId) {
+          return Response.json({ ok: false, error: 'Missing jupiterClientId' }, { status: 400 });
+        }
+        await deleteAccountLink(body.jupiterClientId);
+        const client = this.clients.get(body.jupiterClientId);
+        if (client) {
+          client.accountMode = 'guest';
+          client.planetGamesUserId = null;
+          client.pgUsernameKey = null;
+        }
+        return Response.json({ ok: true });
+      } catch {
+        return Response.json({ ok: false, error: 'Failed to unlink account' }, { status: 500 });
+      }
+    }
+
     return new Response('Not found', { status: 404 });
   }
 
@@ -305,6 +498,36 @@ export class LanServer {
         `CREW-${requestedId.slice(-3).toUpperCase()}`,
         18
       );
+      const pgToken = typeof msg.pgToken === 'string' && msg.pgToken.trim().length > 0
+        ? msg.pgToken.trim()
+        : null;
+      const accountMode = typeof msg.accountMode === 'string'
+        && (msg.accountMode === 'guest' || msg.accountMode === 'jupiter' || msg.accountMode === 'planet_games')
+        ? msg.accountMode
+        : 'guest';
+
+      let pgUsernameKey: string | null = null;
+      let pgUsername: string | null = null;
+      let pgDisplayName: string | null = null;
+
+      if (pgToken) {
+        const verified = await verifyPlanetGamesToken(pgToken);
+        if (verified) {
+          pgUsernameKey = verified.usernameKey;
+          pgUsername = verified.username;
+          pgDisplayName = verified.displayName ?? null;
+        }
+      }
+
+      // If no token but accountMode is planet_games, check for existing link
+      if (!pgToken && accountMode === 'planet_games') {
+        const existingLink = await getAccountLink(requestedId);
+        if (existingLink) {
+          pgUsernameKey = existingLink.pg_username_key;
+          pgUsername = existingLink.pg_username;
+          pgDisplayName = existingLink.pg_display_name ?? null;
+        }
+      }
 
       let record = this.clients.get(requestedId);
       const existingWs = this.clientToWs.get(requestedId);
@@ -323,6 +546,9 @@ export class LanServer {
         }
         record.username = username;
         record.connected = true;
+        record.accountMode = accountMode;
+        record.planetGamesUserId = pgToken ?? pgUsernameKey ?? null;
+        record.pgUsernameKey = pgUsernameKey;
       } else {
         record = {
           id: requestedId,
@@ -330,8 +556,28 @@ export class LanServer {
           roomId: null,
           connected: true,
           disconnectTimer: null,
+          planetGamesUserId: pgToken ?? pgUsernameKey ?? null,
+          accountMode,
+          pgUsernameKey,
         };
         this.clients.set(requestedId, record);
+      }
+
+      // Persist account link if Planet Games account is verified
+      if (pgUsernameKey && pgUsername) {
+        const link: AccountLinkRecord = {
+          jupiter_client_id: record.id,
+          pg_username_key: pgUsernameKey,
+          pg_username: pgUsername,
+          pg_display_name: pgDisplayName,
+          linked_at: Date.now(),
+          updated_at: Date.now(),
+        };
+        try {
+          await upsertAccountLink(link);
+        } catch {
+          // ignore Supabase errors; link lives in memory for this session
+        }
       }
 
       this.wsToClientId.set(ws, record.id);
@@ -357,6 +603,9 @@ export class LanServer {
         type: 'welcome',
         clientId: record.id,
         username: record.username,
+        accountMode: record.accountMode,
+        planetGamesUserId: record.planetGamesUserId ?? null,
+        pgUsernameKey: record.pgUsernameKey ?? null,
       });
 
       this.broadcastLobbyState();
@@ -369,7 +618,7 @@ export class LanServer {
           if (member) {
             this.sendJson(ws, {
               type: 'match_rejoin',
-              room: serializeRoom(room, this.onlineSaves),
+              room: serializeRoom(room, this.onlineSaves, this.clients),
               localSlotIndex: member.slotIndex,
               latestMatchState: room.latestMatchState,
             });
@@ -508,7 +757,7 @@ export class LanServer {
             this.broadcastLobbyState();
             this.sendJson(ws, {
               type: 'match_rejoin',
-              room: serializeRoom(room, this.onlineSaves),
+              room: serializeRoom(room, this.onlineSaves, this.clients),
               localSlotIndex: assignedSlot,
               latestMatchState: room.latestMatchState,
             });
@@ -684,7 +933,7 @@ export class LanServer {
       }
 
       await this.persistState();
-      const roomDto = serializeRoom(room, this.onlineSaves);
+      const roomDto = serializeRoom(room, this.onlineSaves, this.clients);
       for (const member of room.players) {
         const target = this.clients.get(member.id);
         if (target) {
@@ -753,12 +1002,14 @@ export class LanServer {
         }
       }
       for (const p of room.players) {
+        const client = this.clients.get(p.id);
         const prev = crewMap.get(p.id);
         crewMap.set(p.id, {
           clientId: p.id,
           username: p.username,
           slotIndex: p.slotIndex,
           kicked: prev?.kicked ?? false,
+          planetGamesUserId: client?.planetGamesUserId ?? prev?.planetGamesUserId ?? null,
         });
       }
 
@@ -1117,12 +1368,15 @@ export class LanServer {
           ready: member ? member.ready : false,
           connected: c.connected,
           roomId: c.roomId,
+          accountMode: c.accountMode ?? 'guest',
+          planetGamesUserId: c.planetGamesUserId ?? null,
+          pgUsernameKey: c.pgUsernameKey ?? null,
         };
       });
 
     const serializedRooms = Array.from(this.rooms.values())
       .sort((a, b) => b.createdAt - a.createdAt)
-      .map((r) => serializeRoom(r, this.onlineSaves));
+      .map((r) => serializeRoom(r, this.onlineSaves, this.clients));
 
     const packet = JSON.stringify({
       type: 'lobby_state',

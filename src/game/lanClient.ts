@@ -58,12 +58,17 @@ class LanNetworkClient {
   private lobbyListeners = new Set<(state: LanLobbyState) => void>();
   private matchListeners = new Set<(event: LanMatchEvent) => void>();
   private lanInfoFetched = false;
+  private pendingPgToken: string | null = null;
+  private pendingAccountMode: 'guest' | 'jupiter' | 'planet_games' = 'guest';
 
   private state: LanLobbyState = {
     connected: false,
     reconnecting: false,
     clientId: getOrCreateClientId(),
     username: 'CREW-101',
+    accountMode: 'guest',
+    planetGamesUserId: null,
+    pgUsernameKey: null,
     lanUrls: [],
     playersOnline: [],
     rooms: [],
@@ -112,9 +117,11 @@ class LanNetworkClient {
     this.emitLobby();
   }
 
-  public connect(username: string): void {
+  public connect(username: string, pgToken?: string, accountMode: 'guest' | 'jupiter' | 'planet_games' = 'guest'): void {
     const cleanName = username.trim().slice(0, 18) || this.state.username;
     this.enabled = true;
+    this.pendingPgToken = pgToken?.trim() || null;
+    this.pendingAccountMode = accountMode;
 
     if (this.isStaticHosting()) {
       // Allow LAN on static hosting via Cloudflare Workers + Durable Objects
@@ -177,6 +184,7 @@ class LanNetworkClient {
 
   public disconnect(): void {
     this.enabled = false;
+    this.pendingPgToken = null;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -238,6 +246,8 @@ class LanNetworkClient {
         type: 'hello',
         clientId: this.state.clientId,
         username: this.state.username,
+        pgToken: this.pendingPgToken,
+        accountMode: this.pendingAccountMode,
       });
       this.setState({
         connected: true,
@@ -265,6 +275,9 @@ class LanNetworkClient {
         this.setState({
           clientId: assignedId,
           username: String(msg.username || this.state.username),
+          accountMode: (msg.accountMode as 'guest' | 'jupiter' | 'planet_games') ?? 'guest',
+          planetGamesUserId: typeof msg.planetGamesUserId === 'string' ? msg.planetGamesUserId : null,
+          pgUsernameKey: typeof msg.pgUsernameKey === 'string' ? msg.pgUsernameKey : null,
         });
       } else if (type === 'lobby_state') {
         const playersOnline = (msg.playersOnline as LanPlayerInfo[]) || [];
@@ -480,6 +493,86 @@ class LanNetworkClient {
 
   public sendClientAction(action: LanGameAction): void {
     this.send({ type: 'client_action', action });
+  }
+
+  // =========================================================================
+  // Planet Games Account API
+  // =========================================================================
+
+  public async verifyPgToken(token: string): Promise<{ ok: boolean; account?: { usernameKey: string; username: string; displayName?: string | null }; error?: string }> {
+    try {
+      const res = await fetch(this.getApiUrl('/api/account/verify-pg'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      const data = await res.json();
+      if (!res.ok) return { ok: false, error: data.error || 'Verification failed' };
+      return { ok: true, account: data.account };
+    } catch {
+      return { ok: false, error: 'Network error verifying token' };
+    }
+  }
+
+  public async linkAccount(
+    jupiterClientId: string,
+    pgUsernameKey: string,
+    pgUsername: string,
+    pgDisplayName?: string | null
+  ): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const res = await fetch(this.getApiUrl('/api/account/link'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jupiterClientId, pgUsernameKey, pgUsername, pgDisplayName }),
+      });
+      const data = await res.json();
+      if (!res.ok) return { ok: false, error: data.error || 'Link failed' };
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error linking account' };
+    }
+  }
+
+  public async unlinkAccount(jupiterClientId: string): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const res = await fetch(this.getApiUrl('/api/account/unlink'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jupiterClientId }),
+      });
+      const data = await res.json();
+      if (!res.ok) return { ok: false, error: data.error || 'Unlink failed' };
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error unlinking account' };
+    }
+  }
+
+  public async getAccountStatus(clientId: string): Promise<{
+    ok: boolean;
+    accountMode?: 'guest' | 'jupiter' | 'planet_games';
+    planetGamesUserId?: string | null;
+    pgUsernameKey?: string | null;
+    pgUsername?: string | null;
+    linked?: boolean;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(this.getApiUrl(`/api/account/status/${encodeURIComponent(clientId)}`));
+      const data = await res.json();
+      if (!res.ok) return { ok: false, error: data.error || 'Status failed' };
+      return {
+        ok: true,
+        accountMode: data.accountMode,
+        planetGamesUserId: data.planetGamesUserId,
+        pgUsernameKey: data.pgUsernameKey,
+        pgUsername: data.pgUsername,
+        linked: data.linked,
+      };
+    } catch {
+      return { ok: false, error: 'Network error getting status' };
+    }
   }
 }
 

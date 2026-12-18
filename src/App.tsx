@@ -5,6 +5,7 @@ import { GameHUD } from './components/GameHUD';
 import { LanLobbyModal } from './components/LanLobbyModal';
 import { MainMenu } from './components/MainMenu';
 import { MobileControls } from './components/MobileControls';
+import { AccountModal } from './components/AccountModal';
 import {
   ControlsModal,
   EndScreen,
@@ -41,6 +42,7 @@ export default function App() {
   const pendingPartyCodeRef = useRef<string | null>(null);
 
   const [selectedPlayers, setSelectedPlayers] = useState<PlayerCount>(1);
+  const pgTokenRef = useRef<string | null>(null);
   const [settings, setSettings] = useState<GameSettings>(() => {
     if (typeof window !== 'undefined') {
       const urlCode = new URLSearchParams(window.location.search).get('party');
@@ -61,6 +63,11 @@ export default function App() {
   const [highlightedDevices, setHighlightedDevices] = useState<Record<string, number>>({});
   const [menuNotice, setMenuNotice] = useState<string | null>(null);
   const [saveStatusMsg, setSaveStatusMsg] = useState<string | null>(null);
+  const [accountStatusMsg, setAccountStatusMsg] = useState<string | null>(null);
+  const [showAccountModal, setShowAccountModal] = useState(false);
+  const [accountMode, setAccountMode] = useState<'guest' | 'jupiter' | 'planet_games'>('guest');
+  const [pgUsernameKey, setPgUsernameKey] = useState<string | null>(null);
+  const [pgUsername, setPgUsername] = useState<string | null>(null);
   const [offlineSavesState, setOfflineSavesState] = useState<OfflineSavesLoadResult>(() =>
     loadOfflineSaves()
   );
@@ -117,6 +124,20 @@ export default function App() {
       pendingPartyCodeRef.current = code;
       setShowLanLobby(true);
       params.delete('party');
+      const cleanedSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${cleanedSearch ? `?${cleanedSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, []);
+
+  // Read optional ?pgToken= identity token once on startup (Planet Games integration)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('pgToken')?.trim();
+    if (token) {
+      pgTokenRef.current = token;
+      params.delete('pgToken');
       const cleanedSearch = params.toString();
       const nextUrl = `${window.location.pathname}${cleanedSearch ? `?${cleanedSearch}` : ''}${window.location.hash}`;
       window.history.replaceState({}, '', nextUrl);
@@ -193,6 +214,11 @@ export default function App() {
   useEffect(() => {
     const unsubLobby = lanClient.subscribe((state) => {
       setLanLobby(state);
+      if (state.accountMode !== accountMode || state.pgUsernameKey !== pgUsernameKey) {
+        setAccountMode(state.accountMode);
+        setPgUsernameKey(state.pgUsernameKey ?? null);
+        setPgUsername(state.pgUsernameKey ? state.username : null);
+      }
       if (state.connected && pendingPartyCodeRef.current) {
         const code = pendingPartyCodeRef.current;
         pendingPartyCodeRef.current = null;
@@ -253,12 +279,12 @@ export default function App() {
   // Maintain WS connection strictly according to optional localNetworkEnabled toggle
   useEffect(() => {
     if (settings.localNetworkEnabled) {
-      lanClient.connect(settings.username);
+      lanClient.connect(settings.username, pgTokenRef.current ?? undefined, accountMode);
     } else {
       lanClient.disconnect();
       setShowLanLobby(false);
     }
-  }, [settings.localNetworkEnabled, settings.username]);
+  }, [settings.localNetworkEnabled, settings.username, accountMode, pgTokenRef.current]);
 
   const subscribeNav = useCallback((cb: (ev: MenuNavEvent) => void) => {
     if (!engineRef.current) return () => {};
@@ -428,6 +454,91 @@ export default function App() {
     lanClient.saveOnlineSession(partyName, snapshot);
     setSaveStatusMsg('SAVING ONLINE PROGRESS TO SERVER...');
   }, [lanLobby.currentRoom?.name, settings.username]);
+
+  // Refresh account status from server
+  const refreshAccountStatus = useCallback(async () => {
+    const clientId = lanClient.getState().clientId;
+    if (!clientId) return;
+    const status = await lanClient.getAccountStatus(clientId);
+    if (status.ok) {
+      setAccountMode(status.accountMode ?? 'guest');
+      setPgUsernameKey(status.pgUsernameKey ?? null);
+      setPgUsername(status.pgUsername ?? null);
+      setAccountStatusMsg(null);
+    } else {
+      setAccountStatusMsg(status.error || 'Unable to refresh account status.');
+    }
+  }, []);
+
+  const handleOpenAccountModal = useCallback(() => {
+    setAccountStatusMsg(null);
+    setShowAccountModal(true);
+  }, []);
+
+  const handleVerifyPgToken = useCallback(async (token: string) => {
+    setAccountStatusMsg('VERIFYING PLANET GAMES TOKEN...');
+    const result = await lanClient.verifyPgToken(token);
+    if (result.ok && result.account) {
+      setAccountStatusMsg(`VERIFIED: ${result.account.username}`);
+      // Store verified token info; linking happens on next connect or via linkAccount
+      return result.account;
+    }
+    setAccountStatusMsg(result.error || 'Invalid Planet Games token.');
+    return null;
+  }, []);
+
+  const handleLinkPlanetGamesAccount = useCallback(async (usernameKey: string, username: string, displayName?: string | null) => {
+    const clientId = lanClient.getState().clientId;
+    if (!clientId) {
+      setAccountStatusMsg('Not connected to server.');
+      return;
+    }
+    setAccountStatusMsg('LINKING PLANET GAMES ACCOUNT...');
+    const result = await lanClient.linkAccount(clientId, usernameKey, username, displayName ?? null);
+    if (result.ok) {
+      setAccountMode('planet_games');
+      setPgUsernameKey(usernameKey);
+      setPgUsername(username);
+      setAccountStatusMsg(`LINKED AS ${username}`);
+      // Reconnect with new account info
+      if (settings.localNetworkEnabled) {
+        lanClient.disconnect();
+        lanClient.connect(settings.username, undefined, 'planet_games');
+      }
+    } else {
+      setAccountStatusMsg(result.error || 'Failed to link account.');
+    }
+  }, [settings, settings.username, settings.localNetworkEnabled]);
+
+  const handleCreateJupiterAccount = useCallback(async (username: string) => {
+    const clean = username.trim().slice(0, 18);
+    if (!clean) {
+      setAccountStatusMsg('Enter a valid username.');
+      return;
+    }
+    setAccountStatusMsg('CREATING JUPITER ACCOUNT...');
+    // Independent Jupiter account: store profile locally and mark mode
+    // Profile is persisted to Supabase via server API; for now mark local mode
+    setAccountMode('jupiter');
+    setPgUsernameKey(null);
+    setPgUsername(clean);
+    setAccountStatusMsg(`JUPITER ACCOUNT: ${clean}`);
+    if (settings.localNetworkEnabled) {
+      lanClient.disconnect();
+      lanClient.connect(clean, undefined, 'jupiter');
+    }
+  }, [settings, settings.localNetworkEnabled]);
+
+  const handleDisconnectAccount = useCallback(() => {
+    setAccountMode('guest');
+    setPgUsernameKey(null);
+    setPgUsername(null);
+    setAccountStatusMsg('ACCOUNT DISCONNECTED — GUEST MODE');
+    lanClient.disconnect();
+    if (settings.localNetworkEnabled) {
+      lanClient.connect(settings.username, undefined, 'guest');
+    }
+  }, [settings, settings.localNetworkEnabled]);
 
   // Global Pause & Main Menu controller/keyboard navigation
   useEffect(() => {
@@ -714,6 +825,10 @@ export default function App() {
           offlineSaveCount={offlineSavesState.saves.length}
           onlineSaveCount={lanLobby.savedSessions.length}
           menuNotice={menuNotice}
+          accountMode={accountMode}
+          pgUsernameKey={pgUsernameKey}
+          pgUsername={pgUsername}
+          accountStatusMsg={accountStatusMsg}
           onSelectPlayerCount={setSelectedPlayers}
           onRemoveSlot={(idx) => engineRef.current?.removePlayerSlot(idx)}
           onJoinPrimaryInput={(mode) => engineRef.current?.rejoinPrimaryInput(mode)}
@@ -729,6 +844,11 @@ export default function App() {
             })
           }
           onOpenLanLobby={() => setShowLanLobby(true)}
+          onOpenAccountModal={handleOpenAccountModal}
+          onVerifyPgToken={handleVerifyPgToken}
+          onLinkPlanetGamesAccount={handleLinkPlanetGamesAccount}
+          onCreateJupiterAccount={handleCreateJupiterAccount}
+          onDisconnectAccount={handleDisconnectAccount}
         />
       )}
 
@@ -890,6 +1010,21 @@ export default function App() {
           joinedSlots={hud.joinedSlots}
           onChangeSettings={handleSettingsChange}
           onClose={() => setShowControls(false)}
+          subscribeNav={subscribeNav}
+        />
+      )}
+
+      {showAccountModal && (
+        <AccountModal
+          accountMode={accountMode}
+          pgUsernameKey={pgUsernameKey}
+          pgUsername={pgUsername}
+          accountStatusMsg={accountStatusMsg}
+          onVerifyPgToken={handleVerifyPgToken}
+          onLinkPlanetGamesAccount={handleLinkPlanetGamesAccount}
+          onCreateJupiterAccount={handleCreateJupiterAccount}
+          onDisconnectAccount={handleDisconnectAccount}
+          onClose={() => setShowAccountModal(false)}
           subscribeNav={subscribeNav}
         />
       )}

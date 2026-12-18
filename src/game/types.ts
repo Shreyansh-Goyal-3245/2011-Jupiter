@@ -818,6 +818,7 @@ export interface OnlineSavedCrewMember {
   username: string;
   slotIndex: number;
   kicked: boolean;
+  planetGamesUserId?: string | null;
 }
 
 export interface OnlineSavedSessionSummary {
@@ -847,6 +848,9 @@ export interface LanPlayerInfo {
   ready: boolean;
   connected: boolean;
   roomId: string | null;
+  planetGamesUserId?: string | null;
+  accountMode?: 'guest' | 'jupiter' | 'planet_games';
+  pgUsernameKey?: string | null;
 }
 
 export interface LanRoomInfo {
@@ -877,6 +881,9 @@ export interface LanLobbyState {
   reconnecting: boolean;
   clientId: string | null;
   username: string;
+  accountMode: 'guest' | 'jupiter' | 'planet_games';
+  planetGamesUserId: string | null;
+  pgUsernameKey: string | null;
   lanUrls: string[];
   playersOnline: LanPlayerInfo[];
   rooms: LanRoomInfo[];
