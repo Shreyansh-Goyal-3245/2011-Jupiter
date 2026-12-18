@@ -91,24 +91,46 @@ interface JupiterProfileRecord {
 
 const RECONNECT_GRACE_MS = 30_000;
 
-const SUPABASE_URL = (typeof process !== 'undefined' && process.env.SUPABASE_URL) || '';
-const SUPABASE_ANON_KEY = (typeof process !== 'undefined' && process.env.SUPABASE_ANON_KEY) || '';
-const PLANET_GAMES_VERIFY_URL = (typeof process !== 'undefined' && process.env.PLANET_GAMES_VERIFY_URL) || '';
+interface ServerEnvConfig {
+  SUPABASE_URL?: string;
+  SUPABASE_ANON_KEY?: string;
+  PLANET_GAMES_VERIFY_URL?: string;
+}
+
+let activeServerEnv: ServerEnvConfig = {};
+
+function setServerEnv(env: ServerEnvConfig | undefined): void {
+  if (env && typeof env === 'object') {
+    activeServerEnv = env;
+  }
+}
+
+function getServerEnv(key: keyof ServerEnvConfig): string {
+  const fromWorker = activeServerEnv[key];
+  if (typeof fromWorker === 'string' && fromWorker.length > 0) return fromWorker;
+  if (typeof process !== 'undefined' && process.env && typeof process.env[key] === 'string') {
+    return process.env[key] as string;
+  }
+  return '';
+}
 
 function supabaseHeaders(): HeadersInit {
+  const anonKey = getServerEnv('SUPABASE_ANON_KEY');
   const headers: HeadersInit = {
-    apikey: SUPABASE_ANON_KEY,
-    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+    apikey: anonKey,
+    Authorization: `Bearer ${anonKey}`,
     'Content-Type': 'application/json',
   };
   return headers;
 }
 
 async function supabaseRequest(path: string, init?: RequestInit): Promise<Response> {
-  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+  const supabaseUrl = getServerEnv('SUPABASE_URL');
+  const anonKey = getServerEnv('SUPABASE_ANON_KEY');
+  if (!supabaseUrl || !anonKey) {
     throw new Error('Supabase not configured on server');
   }
-  const url = `${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/${path.replace(/^\//, '')}`;
+  const url = `${supabaseUrl.replace(/\/$/, '')}/rest/v1/${path.replace(/^\//, '')}`;
   return fetch(url, { ...init, headers: { ...supabaseHeaders(), ...(init?.headers || {}) } });
 }
 
@@ -152,9 +174,10 @@ async function upsertJupiterProfile(profile: JupiterProfileRecord): Promise<void
 }
 
 async function verifyPlanetGamesToken(pgToken: string): Promise<{ usernameKey: string; username: string; displayName?: string | null } | null> {
-  if (PLANET_GAMES_VERIFY_URL) {
+  const verifyUrl = getServerEnv('PLANET_GAMES_VERIFY_URL');
+  if (verifyUrl) {
     try {
-      const res = await fetch(PLANET_GAMES_VERIFY_URL, {
+      const res = await fetch(verifyUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: pgToken }),
@@ -333,6 +356,7 @@ export class LanServer {
   clientToWs = new Map<string, WebSocket>();
 
   constructor(state: any, env: any) {
+    setServerEnv(env);
     this.state = state;
     this.env = env;
     this.state.blockConcurrencyWhile(this.loadState());

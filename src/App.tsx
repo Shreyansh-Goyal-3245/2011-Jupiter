@@ -65,9 +65,29 @@ export default function App() {
   const [saveStatusMsg, setSaveStatusMsg] = useState<string | null>(null);
   const [accountStatusMsg, setAccountStatusMsg] = useState<string | null>(null);
   const [showAccountModal, setShowAccountModal] = useState(false);
-  const [accountMode, setAccountMode] = useState<'guest' | 'jupiter' | 'planet_games'>('guest');
+  const [accountMode, setAccountMode] = useState<'guest' | 'jupiter' | 'planet_games'>(() => {
+    try {
+      const saved = localStorage.getItem('jupiter2011_jupiter_account');
+      if (saved) return 'jupiter';
+    } catch {
+      // ignore
+    }
+    return 'guest';
+  });
   const [pgUsernameKey, setPgUsernameKey] = useState<string | null>(null);
-  const [pgUsername, setPgUsername] = useState<string | null>(null);
+  const [pgUsername, setPgUsername] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('jupiter2011_jupiter_account') || null;
+    } catch {
+      return null;
+    }
+  });
+  const accountModeRef = useRef(accountMode);
+  const pgUsernameKeyRef = useRef(pgUsernameKey);
+  useEffect(() => {
+    accountModeRef.current = accountMode;
+    pgUsernameKeyRef.current = pgUsernameKey;
+  }, [accountMode, pgUsernameKey]);
   const [offlineSavesState, setOfflineSavesState] = useState<OfflineSavesLoadResult>(() =>
     loadOfflineSaves()
   );
@@ -214,7 +234,7 @@ export default function App() {
   useEffect(() => {
     const unsubLobby = lanClient.subscribe((state) => {
       setLanLobby(state);
-      if (state.accountMode !== accountMode || state.pgUsernameKey !== pgUsernameKey) {
+      if (state.accountMode === 'planet_games' && (state.accountMode !== accountModeRef.current || state.pgUsernameKey !== pgUsernameKeyRef.current)) {
         setAccountMode(state.accountMode);
         setPgUsernameKey(state.pgUsernameKey ?? null);
         setPgUsername(state.pgUsernameKey ? state.username : null);
@@ -284,7 +304,7 @@ export default function App() {
       lanClient.disconnect();
       setShowLanLobby(false);
     }
-  }, [settings.localNetworkEnabled, settings.username, accountMode, pgTokenRef.current]);
+  }, [settings.localNetworkEnabled, settings.username, accountMode]);
 
   const subscribeNav = useCallback((cb: (ev: MenuNavEvent) => void) => {
     if (!engineRef.current) return () => {};
@@ -517,8 +537,11 @@ export default function App() {
       return;
     }
     setAccountStatusMsg('CREATING JUPITER ACCOUNT...');
-    // Independent Jupiter account: store profile locally and mark mode
-    // Profile is persisted to Supabase via server API; for now mark local mode
+    try {
+      localStorage.setItem('jupiter2011_jupiter_account', clean);
+    } catch {
+      // ignore
+    }
     setAccountMode('jupiter');
     setPgUsernameKey(null);
     setPgUsername(clean);
@@ -527,9 +550,18 @@ export default function App() {
       lanClient.disconnect();
       lanClient.connect(clean, undefined, 'jupiter');
     }
-  }, [settings, settings.localNetworkEnabled]);
+  }, [settings.localNetworkEnabled]);
 
-  const handleDisconnectAccount = useCallback(() => {
+  const handleDisconnectAccount = useCallback(async () => {
+    const clientId = lanClient.getState().clientId;
+    if (clientId && accountModeRef.current === 'planet_games') {
+      await lanClient.unlinkAccount(clientId).catch(() => {});
+    }
+    try {
+      localStorage.removeItem('jupiter2011_jupiter_account');
+    } catch {
+      // ignore
+    }
     setAccountMode('guest');
     setPgUsernameKey(null);
     setPgUsername(null);
@@ -538,7 +570,7 @@ export default function App() {
     if (settings.localNetworkEnabled) {
       lanClient.connect(settings.username, undefined, 'guest');
     }
-  }, [settings, settings.localNetworkEnabled]);
+  }, [settings.username, settings.localNetworkEnabled]);
 
   // Global Pause & Main Menu controller/keyboard navigation
   useEffect(() => {
